@@ -6,7 +6,7 @@ nada que guardar en la base de datos — el árbol se arma en memoria con las
 carpetas que hay en disco y las rutas de las fichas, que es barato: son cuatro
 cientos de cadenas de texto.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 
 def _ancestros(carpeta):
@@ -50,12 +50,13 @@ def armar(rutas, carpetas_disco=()):
         for rama in _ancestros(carpeta):
             registrar(rama)
 
-    for ruta in rutas:
-        carpeta = ruta.rsplit("/", 1)[0] if "/" in ruta else ""
-        directos[carpeta] += 1
-        total[""] += 1
+    # Primero se cuentan y luego se reparten: hay miles de documentos pero solo
+    # unas decenas de carpetas distintas.
+    directos.update(Counter(ruta.rpartition("/")[0] for ruta in rutas))
+    for carpeta, cuantos in list(directos.items()):
+        total[""] += cuantos
         for rama in _ancestros(carpeta):
-            total[rama] += 1
+            total[rama] += cuantos
             registrar(rama)
 
     return {"directos": directos, "total": total, "hijas": hijas}

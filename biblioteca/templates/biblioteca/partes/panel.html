@@ -1,30 +1,26 @@
 {% load biblioteca_extras %}
 {% comment %}
-El panel va en tres partes (data-parte). Al guardar la ficha solo se cambian la
+El panel va en cuatro partes (data-parte). Al guardar la ficha solo se cambian la
 cabecera y la ficha: la vista previa se queda como está, sin recargar el PDF.
 {% endcomment %}
 <div data-parte="cabecera">
+  <button type="button" class="boton suave cerrar-ficha" id="cerrar-ficha">{% icono 'volver' %} Volver a la lista</button>
   <div class="detalle-cabecera">
     <div class="detalle-titulos">
       <h2 id="titulo-detalle" title="{{ doc.titulo }}">{{ doc.titulo }}</h2>
-      <p class="ruta-detalle" title="{{ doc.ruta }}">{{ doc.ruta }}</p>
+      <p class="ruta-detalle" title="{{ doc.ruta }}">{{ doc.carpeta|default:"Raíz de la biblioteca" }}</p>
     </div>
     <button type="button" class="boton-estrella {% if doc.favorito %}puesta{% endif %}" id="boton-estrella"
-            title="{% if doc.favorito %}Quitar de favoritos{% else %}Marcar como favorito{% endif %}"
-            aria-pressed="{% if doc.favorito %}true{% else %}false{% endif %}">
-      <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3l-5.5 2.9 1-6.2L3 9.6l6.2-.9z"/></svg>
-    </button>
+            title="{% if doc.favorito %}Quitar de favoritos{% else %}Marcar como favorito{% endif %} (F)"
+            aria-pressed="{% if doc.favorito %}true{% else %}false{% endif %}">{% icono 'estrella' 21 %}</button>
   </div>
 
   <div class="detalle-botones">
-    <a class="boton" href="{% url 'biblioteca:ver' doc.pk %}" title="Verlo a pantalla completa">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
-      Abrir</a>
-    <a class="boton" href="{% url 'biblioteca:descargar' doc.pk %}">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-      Descargar</a>
-    <button type="button" class="boton estrecho" id="boton-mover"
-            title="Llevar el fichero a otra carpeta de la biblioteca">Mover…</button>
+    <a class="boton tinta" href="{% url 'biblioteca:ver' doc.pk %}" title="Verlo a pantalla completa (Intro)">{% icono 'abrir' %}Abrir</a>
+    <a class="boton" href="{% url 'biblioteca:descargar' doc.pk %}">{% icono 'bajar' %}Descargar</a>
+    <button type="button" class="boton" id="boton-mover" title="Llevar el fichero a otra carpeta de la biblioteca">{% icono 'mover' %}Mover</button>
+    {% if doc.papelera %}<button type="button" class="boton" data-una="restaurar" title="Sacarlo de la papelera">{% icono 'restaurar' %}Restaurar</button>
+    {% else %}<button type="button" class="boton icono" data-una="papelera" title="A la papelera (Supr)" aria-label="A la papelera">{% icono 'papelera' %}</button>{% endif %}
   </div>
 
   <form method="post" action="{% url 'biblioteca:mover' doc.pk %}" id="formulario-mover" class="formulario-mover" hidden>
@@ -41,41 +37,36 @@ cabecera y la ficha: la vista previa se queda como está, sin recargar el PDF.
     <p class="nada">Se mueve el fichero de verdad. La ficha no se toca: conserva
        etiquetas, campos, notas y fecha.</p>
   </form>
-  <datalist id="carpetas-biblioteca">
-    {% for c in carpetas %}<option value="{{ c }}">{% endfor %}
-  </datalist>
 
   {% if doc.por_revisar %}
-    <div class="pendiente" id="aviso-pendiente">
-      <span>📥 Recién llegado · sin catalogar</span>
+    <div class="nota" id="aviso-pendiente">{% icono 'buzon' 18 %}
+      <span>Recién llegado, sin catalogar</span>
       <button type="button" class="boton pequeno" id="boton-catalogado"
               title="Sácalo de «Recién llegados» sin tocar nada más">Ya está</button>
     </div>
   {% endif %}
-
-  {% if not doc.existe %}
-    <p class="alerta">⚠ El fichero no está en la carpeta. Se movió o se borró desde fuera de Alejandria.</p>
+  {% if copias %}
+    <div class="nota">{% icono 'copias' 18 %}
+      <span>El mismo fichero está también en
+      {% for c in copias %}<a href="{% url 'biblioteca:documento' c.pk %}" data-doc="{{ c.pk }}">{{ c.carpeta|default:"la raíz" }}/{{ c.nombre_fichero }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</span>
+    </div>
+  {% endif %}
+  {% if not existe %}
+    <p class="alerta">{% icono 'aviso' 18 %}<span>El fichero no está en la carpeta: se movió o se borró desde fuera de Alejandria.
+      Si solo ha cambiado de sitio, <a href="{% url 'biblioteca:estado' %}">un escaneo</a> lo encontrará.</span></p>
   {% endif %}
 </div>
 
 <section class="bloque-vista" data-parte="vista">
-  <div class="cabecera-seccion">
-    <p class="titulo-vista">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
-      Vista previa
-      {% if doc.es_word %}<span class="nada">· Word convertido</span>{% elif doc.es_markdown %}<span class="nada">· Markdown</span>{% endif %}
-    </p>
-    <span class="insignia-formato">{{ doc.extension|upper|default:"?" }} · {{ doc.tamano_legible }}</span>
-  </div>
   <div class="previsualizacion">
-    {% if doc.existe and doc.es_pdf or doc.existe and doc.es_imagen %}
+    {% if existe and doc.es_pdf or existe and doc.es_imagen %}
       {% include "biblioteca/partes/visor.html" %}
-    {% elif doc.vista_convertida and doc.existe %}
+    {% elif doc.vista_convertida and existe %}
       <iframe src="{% url 'biblioteca:vista' doc.pk %}" title="Vista previa" loading="lazy"
               sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
-    {% elif doc.existe %}
+    {% elif existe %}
       <div class="sin-vista">
-        <img src="{% url 'biblioteca:miniatura' doc.pk %}" alt="" class="miniatura-grande">
+        <img src="{% url 'biblioteca:miniatura' doc.pk %}?v={{ doc.version_miniatura }}" alt="" class="miniatura-grande">
         <p><span class="formato f-{{ doc.familia }}">{{ doc.formato_corto }}</span> {{ doc.tamano_legible }}</p>
         <p class="nada">Sin vista previa para este formato. Ábrelo con «Abrir».</p>
       </div>
@@ -87,87 +78,73 @@ cabecera y la ficha: la vista previa se queda como está, sin recargar el PDF.
 
 <section class="bloque-ficha" data-parte="ficha">
 <div class="cabecera-seccion">
-  <h3 class="titulo-seccion">Metadatos del documento</h3>
-  <span class="estado-ficha" id="estado-ficha" data-estado="limpio">
-    <span class="si-limpio">✓ Al día</span>
-    <span class="si-sucio">● Cambios sin guardar</span>
-    <span class="si-guardado">✓ Guardado</span>
+  <h3 class="titulo-seccion">Ficha</h3>
+  <span class="estado-ficha" id="estado-ficha" data-estado="limpio" role="status">
+    <span class="si-sucio">Sin guardar</span>
+    <span class="si-guardado">{% icono 'hecho' 14 %}Guardado</span>
   </span>
 </div>
+<div id="sugerencias"></div>
 <form class="ficha" method="post" action="{% url 'biblioteca:guardar' doc.pk %}" id="ficha-documento">
   {% csrf_token %}
   <input type="hidden" name="revisado" id="marca-revisado" value="">
-  <label>Título del documento
+  <input type="checkbox" name="favorito" value="1" id="casilla-favorito" hidden {% if doc.favorito %}checked{% endif %}>
+  <label>Título
     <input type="text" name="titulo" value="{{ doc.titulo }}">
   </label>
 
   <div class="dos">
-    <label>Fecha del documento
+    <label>Fecha
       <input type="date" name="fecha" value="{{ doc.fecha|date:'Y-m-d' }}">
     </label>
-    <div class="campo-caja">
-      <span class="rotulo">Destacado</span>
-      <label class="interruptor caja">
-        <input type="checkbox" name="favorito" value="1" id="casilla-favorito" {% if doc.favorito %}checked{% endif %}> Favorito ★
+    <div class="con-nuevo">
+      <label>Tipo
+        <select name="tipo">
+          <option value="">—</option>
+          {% for t in tipos_todos %}<option value="{{ t.pk }}" {% if doc.tipo_id == t.pk %}selected{% endif %}>{{ t.nombre }}</option>{% endfor %}
+        </select>
       </label>
+      <button type="button" class="mini" data-nuevo="tipo_nuevo">Nuevo</button>
+      <input type="text" name="tipo_nuevo" placeholder="Nombre del tipo nuevo" aria-label="Tipo nuevo" hidden>
     </div>
   </div>
 
-  <label>Corresponsal
-    <select name="corresponsal">
-      <option value="">— ninguno —</option>
-      {% for c in corresponsales_todos %}
-        <option value="{{ c.pk }}" {% if doc.corresponsal_id == c.pk %}selected{% endif %}>{{ c.nombre }}</option>
-      {% endfor %}
-    </select>
-    <input type="text" name="corresponsal_nuevo" placeholder="…o escribe uno nuevo" class="anadir">
-  </label>
+  <div class="con-nuevo">
+    <label>Corresponsal
+      <select name="corresponsal">
+        <option value="">—</option>
+        {% for c in corresponsales_todos %}<option value="{{ c.pk }}" {% if doc.corresponsal_id == c.pk %}selected{% endif %}>{{ c.nombre }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="button" class="mini" data-nuevo="corresponsal_nuevo">Nuevo</button>
+    <input type="text" name="corresponsal_nuevo" placeholder="Nombre del corresponsal nuevo" aria-label="Corresponsal nuevo" hidden>
+  </div>
 
-  <label>Tipo de documento
-    <select name="tipo">
-      <option value="">— ninguno —</option>
-      {% for t in tipos_todos %}
-        <option value="{{ t.pk }}" {% if doc.tipo_id == t.pk %}selected{% endif %}>{{ t.nombre }}</option>
-      {% endfor %}
-    </select>
-    <input type="text" name="tipo_nuevo" placeholder="…o escribe uno nuevo" class="anadir">
-  </label>
-
+  {% comment %}
+  Etiquetas: las puestas, a la vista; para añadir se escribe y se elige. Todas
+  son casillas del mismo formulario, así que se guarda lo que esté marcado.
+  {% endcomment %}
   <div class="etiquetas-ficha">
-    <div class="rotulo-linea">
-      <span class="rotulo">Etiquetas asignadas</span>
-      <button type="button" class="enlace" id="boton-nueva-etiqueta">+ Nueva etiqueta</button>
-    </div>
-    <div class="nube asignadas">
-      {% for e in etiquetas_todas %}{% if e.pk in etiquetas_doc %}
-        <label class="etq-check">
-          <input type="checkbox" name="etiquetas" value="{{ e.pk }}" checked>
-          <span style="--c:{{ e.color }}" title="Pulsa para quitarla">{{ e.nombre }}<i class="aspa" aria-hidden="true">×</i></span>
+    <span class="rotulo">Etiquetas</span>
+    <div class="caja-etiquetas" id="caja-etiquetas">
+      {% for e in etiquetas_todas %}
+        <label class="etq-check" data-nombre="{{ e.ruta_nombre }}">
+          <input type="checkbox" name="etiquetas" value="{{ e.pk }}" {% if e.pk in etiquetas_doc %}checked{% endif %}>
+          <span style="--c:{{ e.color }}" title="{{ e.ruta_nombre }}">{{ e.nombre }}{% icono 'aspa' 12 %}</span>
         </label>
-      {% endif %}{% empty %}<p class="nada">No hay etiquetas en la biblioteca.</p>{% endfor %}
-      {% if etiquetas_todas and not etiquetas_doc %}<span class="nada sin-asignar">Ninguna todavía: elige abajo o crea una nueva.</span>{% endif %}
+      {% endfor %}
+      <input type="text" id="buscar-etiqueta" placeholder="Añadir etiqueta…" autocomplete="off" aria-label="Añadir etiqueta">
     </div>
-    <input type="text" name="etiquetas_nuevas" id="etiquetas-nuevas" hidden
-           placeholder="Nuevas etiquetas, separadas por comas" class="anadir">
-    {% if etiquetas_todas|length > etiquetas_doc|length %}
-      <p class="rotulo sugerencias">Añadir etiqueta:</p>
-      <div class="nube disponibles">
-        {% for e in etiquetas_todas %}{% if e.pk not in etiquetas_doc %}
-          <label class="etq-check">
-            <input type="checkbox" name="etiquetas" value="{{ e.pk }}">
-            <span style="--c:{{ e.color }}">{{ e.nombre }}<i class="aspa" aria-hidden="true">×</i></span>
-          </label>
-        {% endif %}{% endfor %}
-      </div>
-    {% endif %}
+    <input type="hidden" name="etiquetas_nuevas" id="etiquetas-nuevas">
+    <div class="menu-etiquetas" id="menu-etiquetas" hidden></div>
   </div>
 
   {% comment %}
   Campos personalizados: elegir uno o varios los pinta en el acto, sin pasar por
   Guardar. Lo que se guarda al enviar la ficha es su valor.
   {% endcomment %}
-  <fieldset class="campos">
-    <legend>Campos personalizados</legend>
+  <div class="campos">
+    <span class="rotulo">Campos</span>
 
     <div class="campos-lista" id="campos-lista">
       {% for v in campos_usados %}
@@ -193,13 +170,13 @@ cabecera y la ficha: la vista previa se queda como está, sin recargar el PDF.
             {% endif %}
           </label>
           <input type="hidden" name="campo_mantener" value="{{ v.campo.pk }}">
-          <button type="button" class="quitar-campo" title="Quitar este campo del documento">×</button>
+          <button type="button" class="quitar-campo" title="Quitar este campo del documento">{% icono 'aspa' 14 %}</button>
         </div>
       {% endfor %}
     </div>
-    <p class="nada" id="campos-vacio" {% if campos_usados %}hidden{% endif %}>Ninguno todavía.</p>
+    <p class="nada" id="campos-vacio" hidden></p>
 
-    <button type="button" class="boton pequeno" id="boton-anadir-campo">+ Seleccionar y añadir</button>
+    <button type="button" class="boton pequeno" id="boton-anadir-campo">+ Añadir campo</button>
 
     <div id="anadir-campo" hidden>
       {% if campos_disponibles %}
@@ -207,7 +184,7 @@ cabecera y la ficha: la vista previa se queda como está, sin recargar el PDF.
                placeholder="Buscar campo…">
         <div class="campos-elegibles" id="campos-elegibles">
           {% for c in campos_disponibles %}
-            <label class="campo-elegible" data-nombre="{{ c.nombre|lower }}">
+            <label class="campo-elegible" data-nombre="{{ c.nombre }}">
               <input type="checkbox" class="chk-campo" value="{{ c.pk }}"
                      data-nombre="{{ c.nombre }}" data-tipo="{{ c.tipo }}"
                      data-opciones="{{ c.opciones|como_json }}">
@@ -238,23 +215,28 @@ cabecera y la ficha: la vista previa se queda como está, sin recargar el PDF.
         </label>
       </div>
     </div>
-  </fieldset>
+  </div>
 
   <label>Notas
     <textarea name="notas" rows="4" placeholder="Anotaciones, contexto, dónde está el original en papel…">{{ doc.notas }}</textarea>
   </label>
 
   <div class="pie-ficha">
-    <button class="boton principal" type="submit">Guardar cambios</button>
-    <span class="nada atajo"><kbd>Ctrl</kbd> + <kbd>S</kbd></span>
+    <span>Hay cambios sin guardar</span>
+    <button type="button" class="boton suave" id="descartar-ficha">Descartar</button>
+    <button class="boton principal" type="submit">Guardar <kbd>Ctrl S</kbd></button>
   </div>
-
-  <dl class="tecnico">
-    <dt>Añadido</dt><dd>{{ doc.anadido|date:"d/m/Y H:i" }}</dd>
-    <dt>Tamaño</dt><dd>{{ doc.tamano_legible }}</dd>
-    <dt>Formato</dt><dd>{{ doc.extension|upper }}</dd>
-    <dt>Huella</dt><dd class="huella" title="{{ doc.hash }}">{{ doc.hash|slice:":12" }}…</dd>
-    {% if doc.paperless_id %}<dt>Paperless</dt><dd>#{{ doc.paperless_id }}</dd>{% endif %}
-  </dl>
 </form>
 </section>
+
+<section class="bloque-afines" data-parte="afines">
+  <div id="parecidos"></div>
+  <dl class="tecnico">
+    <dt>Fichero</dt><dd>{{ doc.nombre_fichero }}</dd>
+    <dt>Formato</dt><dd>{{ doc.extension|upper }} · {{ doc.tamano_legible }}</dd>
+    <dt>Añadido</dt><dd>{{ doc.anadido|date:"j b Y, H:i" }}</dd>
+    {% if doc.hash %}<dt>Huella</dt><dd class="huella" title="{{ doc.hash }}">{{ doc.hash|slice:":12" }}</dd>{% endif %}
+    {% if doc.paperless_id %}<dt>Paperless</dt><dd>n.º {{ doc.paperless_id }}</dd>{% endif %}
+  </dl>
+</section>
+{% if con_fila %}<template id="fila-nueva">{% include "biblioteca/partes/fila.html" with d=doc %}</template>{% endif %}

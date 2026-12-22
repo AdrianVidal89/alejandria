@@ -1,0 +1,12 @@
+# Lo que no pinta nada dentro de la imagen. Sin esto, «COPY . .» se llevaba la
+# base de datos, el .env con la clave y, si están debajo, los propios documentos.
+.git
+.gitignore
+.env
+.venv
+datos
+estaticos
+**/__pycache__
+**/*.pyc
+docker-compose.yml
+Dockerfile

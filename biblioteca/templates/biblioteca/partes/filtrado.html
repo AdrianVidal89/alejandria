@@ -1,0 +1,8 @@
+{% comment %}Lo que se cambia al tocar un filtro: la barra, el árbol y la lista. Nada más.{% endcomment %}
+<title>{{ filtros.q|default:"Biblioteca" }} · Alejandria</title>
+<div id="barra-filtros">
+  {% if navegacion == 'clasico' %}{% include "biblioteca/partes/migas.html" %}
+  {% else %}{% include "biblioteca/partes/filtros.html" %}{% endif %}
+</div>
+{% if navegacion == 'clasico' %}<div id="arbol-carpetas">{% include "biblioteca/partes/carpetas.html" %}</div>{% endif %}
+<div id="central">{% include "biblioteca/partes/lista.html" %}</div>

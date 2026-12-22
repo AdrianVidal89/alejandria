@@ -1,0 +1,27 @@
+{% load biblioteca_extras %}
+{% comment %}
+Dos trozos que app.js reparte por la ficha: lo que se propone para catalogar,
+arriba, y los documentos parecidos, abajo.
+{% endcomment %}
+<div data-para="sugerencias">
+{% if sugerencias %}
+  <div class="sugerencias" title="Por lo que tienen los documentos que más se parecen a este">
+    <span class="rotulo">{% icono 'chispa' 15 %}Sugerido</span>
+    {% if sugerencias.corresponsal %}<button type="button" data-pon="corresponsal" value="{{ sugerencias.corresponsal.pk }}">{% icono 'corresponsal' 14 %}{{ sugerencias.corresponsal }}</button>{% endif %}
+    {% if sugerencias.tipo %}<button type="button" data-pon="tipo" value="{{ sugerencias.tipo.pk }}">{% icono 'tipo' 14 %}{{ sugerencias.tipo }}</button>{% endif %}
+    {% for e in sugerencias.etiquetas %}<button type="button" data-pon="etiquetas" value="{{ e.pk }}"><i class="punto" style="background:{{ e.color }}"></i>{{ e.nombre }}</button>{% endfor %}
+  </div>
+{% endif %}
+</div>
+<div data-para="parecidos">
+{% if parecidos %}
+  <h3 class="titulo-seccion">Véase también</h3>
+  <ul class="parecidos">
+    {% for d in parecidos %}
+    <li><a href="{% url 'biblioteca:documento' d.pk %}" data-doc="{{ d.pk }}">
+      <span class="formato f-{{ d.familia }}">{{ d.formato_corto }}</span>
+      <span><strong>{{ d.titulo }}</strong><small>{{ d.corresponsal|default:"Sin corresponsal" }} · {{ d.fecha|date:"j b Y"|default:"sin fecha" }}</small></span></a></li>
+    {% endfor %}
+  </ul>
+{% endif %}
+</div>

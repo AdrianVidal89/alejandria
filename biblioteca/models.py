@@ -66,21 +66,6 @@ class Etiqueta(models.Model):
             nodo, tope = nodo.padre, tope + 1
         return " / ".join(reversed(partes))
 
-    def descendientes_ids(self):
-        """IDs de esta etiqueta y todas sus hijas (filtrar por la rama entera)."""
-        ids, pendientes = {self.pk}, [self.pk]
-        while pendientes:
-            hijas = list(
-                Etiqueta.objects.filter(padre_id__in=pendientes)
-                .exclude(pk__in=ids)
-                .values_list("pk", flat=True)
-            )
-            if not hijas:
-                break
-            ids.update(hijas)
-            pendientes = hijas
-        return ids
-
 
 class Corresponsal(models.Model):
     nombre = models.CharField(max_length=190, unique=True)
@@ -137,6 +122,17 @@ class DocumentoQuerySet(models.QuerySet):
     def con_relaciones(self):
         return self.select_related("corresponsal", "tipo").prefetch_related("etiquetas")
 
+    def para_indexar(self):
+        return self.con_relaciones().prefetch_related("valores__campo")
+
+    def duplicados(self):
+        """Los que comparten huella con otro: el mismo fichero dos veces."""
+        repetidas = (
+            self.model.objects.filter(papelera=False).exclude(hash="").order_by()
+            .values("hash").annotate(n=models.Count("id")).filter(n__gt=1).values("hash")
+        )
+        return self.filter(hash__in=repetidas)
+
 
 class Documento(models.Model):
     OK, AUSENTE, CAMBIADO = "ok", "ausente", "cambiado"
@@ -185,6 +181,9 @@ class Documento(models.Model):
         indexes = [
             models.Index(fields=["-fecha"]),
             models.Index(fields=["papelera", "-anadido"]),
+            # Reconocer un fichero movido a mano busca por tamaño: sin índice,
+            # el primer escaneo se hacía cuadrático.
+            models.Index(fields=["bytes"], name="documento_por_bytes"),
         ]
 
     def __str__(self):
@@ -226,6 +225,22 @@ class Documento(models.Model):
     @property
     def es_imagen(self):
         return self.extension in ("png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp")
+
+    @property
+    def imagen_convertida(self):
+        """TIFF: los navegadores no lo pintan, se enseña pasado a JPEG."""
+        return self.extension in ("tif", "tiff")
+
+    @property
+    def ausente(self):
+        """Lo que se sabe sin tocar el disco. En los listados se usa esto y no
+        `existe`: sesenta consultas al disco por página despiertan al NAS."""
+        return self.estado == self.AUSENTE
+
+    @property
+    def version_miniatura(self):
+        """Cambia si cambia el fichero: deja cachear la miniatura para siempre."""
+        return self.hash[:10] or f"{int(self.mtime)}"
 
     @property
     def es_texto(self):
@@ -271,15 +286,6 @@ class Documento(models.Model):
             return "imagen"
         return "otro"
 
-    @property
-    def icono(self):
-        return {
-            "pdf": "📕", "doc": "📘", "docx": "📘", "odt": "📘",
-            "xls": "📗", "xlsx": "📗", "ods": "📗", "csv": "📗",
-            "ppt": "📙", "pptx": "📙", "zip": "🗜️", "eml": "✉️",
-            "txt": "📄", "md": "📄",
-        }.get(self.extension, "🖼️" if self.es_imagen else "📎")
-
     def get_absolute_url(self):
         return reverse("biblioteca:documento", args=[self.pk])
 
@@ -301,8 +307,11 @@ class Documento(models.Model):
 
     def texto_indexable(self):
         """Lo que entra en el índice de búsqueda. Metadatos, no contenido."""
+        valores = self.valores.all()
+        if "valores" not in getattr(self, "_prefetched_objects_cache", {}):
+            valores = valores.select_related("campo")
         campos = " ".join(
-            f"{v.campo.nombre} {v.mostrar()}" for v in self.valores.select_related("campo")
+            f"{v.campo.nombre} {v.mostrar()}" for v in valores
         )
         return normaliza(
             " ".join(

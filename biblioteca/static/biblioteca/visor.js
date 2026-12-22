@@ -27,6 +27,15 @@
   function crearVisor(raiz) {
     if (raiz.dataset.listo) return;
     raiz.dataset.listo = "1";
+    // Lo que hay que soltar al cambiar de documento. Sin esto cada PDF abierto
+    // dejaba atrás su proceso de PDF.js con el fichero entero en memoria.
+    const alSoltar = [];
+    let vivo = true;
+    raiz.soltarVisor = () => {
+      vivo = false;
+      clearTimeout(pendiente);
+      alSoltar.forEach((f) => f());
+    };
 
     const lienzo = raiz.querySelector(".visor-lienzo");
     const hojas = raiz.querySelector(".visor-hojas");
@@ -160,14 +169,16 @@
     /* --- Tamaño del visor ---------------------------------------------------- */
     if ("ResizeObserver" in window) {
       let anterior = 0;
-      new ResizeObserver(() => {
+      const medidor = new ResizeObserver(() => {
         if (lienzo.clientWidth === anterior) return;
         anterior = lienzo.clientWidth;
         medirBase();
         aplicarAncho();
         clearTimeout(pendiente);
         pendiente = setTimeout(() => repintar(), 180);
-      }).observe(lienzo);
+      });
+      medidor.observe(lienzo);
+      alSoltar.push(() => medidor.disconnect());
     }
 
     /* --- Imagen -------------------------------------------------------------- */
@@ -192,9 +203,23 @@
     aplicarAncho();
     const paginas = [];   // { hoja, pagina, tarea, ancho }
     const cerca = new Set();
+    let documento = null;
+
+    // Cada página se pide al acercarse a ella: con un PDF de quinientas, ni se
+    // baja entero ni se le piden las quinientas al abrirlo.
+    function traer(p, i) {
+      if (p.pagina || p.pidiendo) return;
+      p.pidiendo = true;
+      documento.getPage(i + 1).then((pagina) => {
+        const v = pagina.getViewport({ scale: 1 });
+        p.pagina = pagina;
+        p.hoja.style.aspectRatio = `${v.width} / ${v.height}`;
+        if (vivo && cerca.has(i)) pintar(p);
+      }).catch(() => { p.pidiendo = false; });
+    }
 
     function pintar(p) {
-      if (!p.pagina) return;
+      if (!vivo || !p.pagina) return;
       const caja = p.hoja.clientWidth;
       if (!caja) return;
       const ppp = window.devicePixelRatio || 1;
@@ -231,10 +256,14 @@
     const vigia = new IntersectionObserver((entradas) => {
       entradas.forEach((en) => {
         const i = Number(en.target.dataset.pagina);
-        if (en.isIntersecting) { cerca.add(i); pintar(paginas[i]); }
+        if (en.isIntersecting) { cerca.add(i); traer(paginas[i], i); pintar(paginas[i]); }
         else { cerca.delete(i); soltar(paginas[i]); }
       });
-    }, { root: lienzo, rootMargin: "150% 50%" });
+    }, { root: lienzo, rootMargin: "120% 50%" });
+    alSoltar.push(() => {
+      vigia.disconnect();
+      paginas.forEach(soltar);
+    });
 
     function fallo() {
       hojas.innerHTML = "";
@@ -246,31 +275,38 @@
     }
 
     cargarPdfjs(raiz.dataset.pdfjs, raiz.dataset.worker)
-      .then((m) => m.getDocument({ url: raiz.dataset.src }).promise)
+      .then((m) => {
+        if (!vivo) return null;
+        // Por tramos: se baja lo que hace falta para lo que se está viendo.
+        // El proceso de PDF.js es el mismo para todos: arrancar uno por documento
+        // era volver a leer un mega de código cada vez que se cambiaba de fila.
+        obrero = obrero || new m.PDFWorker();
+        const carga = m.getDocument({
+          worker: obrero,
+          url: raiz.dataset.src, disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144,
+        });
+        alSoltar.push(() => carga.destroy().catch(() => {}));
+        return carga.promise;
+      })
       .then(async (pdf) => {
+        if (!pdf || !vivo) return;
+        documento = pdf;
         const primera = await pdf.getPage(1);
+        if (!vivo) return;
         const v = primera.getViewport({ scale: 1 });
-        hojas.innerHTML = "";
+        const trozo = document.createDocumentFragment();
         for (let i = 0; i < pdf.numPages; i++) {
           const hoja = document.createElement("div");
           hoja.className = "visor-hoja";
           hoja.dataset.pagina = i;
           hoja.style.aspectRatio = `${v.width} / ${v.height}`;
-          hojas.append(hoja);
+          trozo.append(hoja);
           paginas.push({ hoja, pagina: i === 0 ? primera : null, tarea: null, ancho: 0 });
         }
+        hojas.replaceChildren(trozo);
         paginas.forEach((p) => vigia.observe(p.hoja));
-        // El resto de páginas, de una en una: sus tamaños pueden ser otros.
-        for (let i = 1; i < pdf.numPages; i++) {
-          const pagina = await pdf.getPage(i + 1);
-          const vi = pagina.getViewport({ scale: 1 });
-          const p = paginas[i];
-          p.pagina = pagina;
-          p.hoja.style.aspectRatio = `${vi.width} / ${vi.height}`;
-          if (cerca.has(i)) pintar(p);
-        }
       })
-      .catch(fallo);
+      .catch(() => { if (vivo) fallo(); });
   }
 
   function enganchar(raiz) {
@@ -292,6 +328,12 @@
     }
   });
 
-  window.Visor = { enganchar };
+  let obrero = null;
+
+  function soltar(raiz) {
+    raiz.querySelectorAll(".visor").forEach((v) => v.soltarVisor && v.soltarVisor());
+  }
+
+  window.Visor = { enganchar, soltar };
   enganchar(document);
 })();

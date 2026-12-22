@@ -1,147 +1,119 @@
 {% extends "biblioteca/base.html" %}
+{% load biblioteca_extras %}
 {% block titulo %}Organizar · Alejandria{% endblock %}
 {% block nav_organizar %}activo{% endblock %}
 {% block contenido %}
-<main class="pagina">
+<main class="pagina" id="organizar">
   <h1>Organizar</h1>
-  <p class="nada">Etiquetas, corresponsales, tipos y campos personalizados. Borrar cualquiera de
-     estos elementos <strong>no borra documentos</strong>: solo deja de estar asignado.</p>
+  <p class="entradilla">Pulsa en cualquiera para cambiarle el nombre. Borrarlos <strong>no borra documentos</strong>: solo dejan de tenerlo asignado.</p>
 
-  <section class="bloque" id="etiquetas">
-    <h2>Etiquetas <small class="nada">{{ arbol|length }} en total{% if etiquetas_sin_usar %},
-        {{ etiquetas_sin_usar }} sin usar{% endif %}</small></h2>
-    {% if etiquetas_sin_usar %}
-      <p class="nada">Las marcadas como <span class="etq">sin usar</span> no están en ningún
-         documento, ni suyo ni de sus hijas: se pueden borrar sin pensarlo. Las que dicen
-         <em>solo agrupa</em> no están puestas en nada, pero sostienen a las de debajo: si las
-         borras, sus hijas se quedan sueltas en la raíz. El número de las demás lleva a sus
-         documentos, por si quieres ver qué hay dentro antes de decidir.</p>
-    {% endif %}
-    <table class="tabla-simple">
-      <tbody>
+  <section class="bloque" id="etiqueta">
+    <h2>Etiquetas <small>{{ arbol|length }}{% if etiquetas_sin_usar %} · {{ etiquetas_sin_usar }} sin usar{% endif %}</small></h2>
+    {% if arbol|length > 8 %}<input type="search" class="filtro-lista" placeholder="Filtrar etiquetas…" data-filtra="#tabla-etiquetas" autocomplete="off">{% endif %}
+    <ul class="filas" id="tabla-etiquetas">
       {% for e in arbol %}
-        <tr>
-          <td style="padding-left:{{ e.nivel }}0px"><i class="punto" style="background:{{ e.color }}"></i> {{ e.nombre }}
-            {% if e.inbox %}<span class="etq">buzón</span>{% endif %}</td>
-          <td class="derecha">
-            {% if e.propios %}
-              <a href="{% url 'biblioteca:biblioteca' %}?etiqueta={{ e.pk }}">{{ e.propios }} doc.</a>
-              {% if e.alcance > e.propios %}
-                <small class="nada">{{ e.alcance }} con sus hijas</small>
-              {% endif %}
-            {% elif e.alcance %}
-              <small class="nada">solo agrupa · {{ e.alcance }} en sus hijas</small>
-            {% else %}
-              <span class="etq">sin usar</span>
-            {% endif %}
-          </td>
-          <td class="derecha">
-            <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" onsubmit="return confirm('¿Borrar la etiqueta {{ e.nombre|escapejs }}?')">
-              {% csrf_token %}<input type="hidden" name="que" value="etiqueta">
-              <input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ e.pk }}">
-              <button class="boton peligro pequeno">Borrar</button>
-            </form>
-          </td>
-        </tr>
+        <li data-nombre="{{ e.nombre }}" style="padding-left:{{ e.nivel|sangria }}px">
+          <button type="button" class="nombre" data-editar="etiqueta" data-id="{{ e.pk }}" data-valor="{{ e.nombre }}"
+                  data-color="{{ e.color }}" data-padre="{{ e.padre_id|default:'' }}" data-inbox="{{ e.inbox|yesno:'1,' }}">
+            <i class="punto" style="background:{{ e.color }}"></i>{{ e.nombre }}</button>
+          {% if e.inbox %}<span class="sello" title="Se pone sola a lo que llega por el buzón">buzón</span>{% endif %}
+          <span class="uso">
+            {% if e.propios %}<a href="{% url 'biblioteca:biblioteca' %}?etiqueta={{ e.pk }}">{{ e.alcance|miles }} documento{{ e.alcance|pluralize }}</a>
+            {% elif e.alcance %}<span title="No está puesta en nada, pero sostiene a las de debajo">agrupa {{ e.alcance|miles }}</span>
+            {% else %}<span class="sello">sin usar</span>{% endif %}</span>
+          <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" data-confirma="¿Borrar la etiqueta «{{ e.nombre }}»?">
+            {% csrf_token %}<input type="hidden" name="que" value="etiqueta"><input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ e.pk }}">
+            <button class="boton icono suave" title="Borrar" aria-label="Borrar {{ e.nombre }}">{% icono 'papelera' %}</button>
+          </form>
+        </li>
       {% endfor %}
-      </tbody>
-    </table>
+    </ul>
     <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="linea">
       {% csrf_token %}<input type="hidden" name="que" value="etiqueta">
-      <input type="text" name="nombre" placeholder="Nombre de la etiqueta" required>
-      <select name="padre"><option value="">— sin padre —</option>
-        {% for e in arbol %}<option value="{{ e.pk }}">{{ e.ruta_nombre }}</option>{% endfor %}
-      </select>
-      <input type="color" name="color" value="#8a8f98">
-      <label class="interruptor"><input type="checkbox" name="inbox" value="1"> Buzón</label>
+      <input type="color" name="color" value="#2f8f8b" aria-label="Color">
+      <input type="text" name="nombre" placeholder="Etiqueta nueva" required maxlength="120">
+      <select name="padre" aria-label="Cuelga de"><option value="">En la raíz</option>
+        {% for e in arbol %}<option value="{{ e.pk }}">{{ e.ruta_nombre }}</option>{% endfor %}</select>
       <button class="boton principal">Añadir</button>
     </form>
   </section>
 
-  <section class="bloque">
-    <h2>Corresponsales</h2>
+  {% for clave, titulo, lista, hueco in catalogos %}
+  <section class="bloque" id="{{ clave }}">
+    <h2>{{ titulo }} <small>{{ lista|length }}</small></h2>
     <div class="nube">
-      {% for c in corresponsales %}
-        <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="pildora">
-          {% csrf_token %}<input type="hidden" name="que" value="corresponsal">
-          <input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ c.pk }}">
-          <span>{{ c.nombre }} <em>{{ c.n }}</em></span><button title="Borrar">×</button>
+      {% for c in lista %}
+        <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="pildora" data-confirma="¿Borrar «{{ c.nombre }}»?">
+          {% csrf_token %}<input type="hidden" name="que" value="{{ clave }}"><input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ c.pk }}">
+          <button type="button" class="nombre" data-editar="{{ clave }}" data-id="{{ c.pk }}" data-valor="{{ c.nombre }}">{{ c.nombre }}</button>
+          <a href="{% url 'biblioteca:biblioteca' %}?{{ clave }}={{ c.pk }}" title="Ver sus documentos">{{ c.n|miles }}</a>
+          <button title="Borrar" aria-label="Borrar {{ c.nombre }}">{% icono 'aspa' 13 %}</button>
         </form>
       {% endfor %}
     </div>
     <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="linea">
-      {% csrf_token %}<input type="hidden" name="que" value="corresponsal">
-      <input type="text" name="nombre" placeholder="Nuevo corresponsal" required>
+      {% csrf_token %}<input type="hidden" name="que" value="{{ clave }}">
+      <input type="text" name="nombre" placeholder="{{ hueco }}" required maxlength="120">
       <button class="boton principal">Añadir</button>
     </form>
   </section>
+  {% endfor %}
 
-  <section class="bloque">
-    <h2>Tipos de documento</h2>
-    <div class="nube">
-      {% for t in tipos %}
-        <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="pildora">
-          {% csrf_token %}<input type="hidden" name="que" value="tipo">
-          <input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ t.pk }}">
-          <span>{{ t.nombre }} <em>{{ t.n }}</em></span><button title="Borrar">×</button>
-        </form>
-      {% endfor %}
-    </div>
-    <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="linea">
-      {% csrf_token %}<input type="hidden" name="que" value="tipo">
-      <input type="text" name="nombre" placeholder="Nuevo tipo" required>
-      <button class="boton principal">Añadir</button>
-    </form>
-  </section>
-
-  <section class="bloque">
-    <h2>Campos personalizados</h2>
-    <table class="tabla-simple">
-      <tbody>
+  <section class="bloque" id="campo">
+    <h2>Campos personalizados <small>{{ campos|length }}</small></h2>
+    <ul class="filas">
       {% for c in campos %}
-        <tr>
-          <td>{{ c.nombre }}</td><td>{{ c.get_tipo_display }}</td>
-          <td>{% for o in c.opciones %}<span class="etq">{{ o }}</span>{% endfor %}</td>
-          <td class="derecha">
-            <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" onsubmit="return confirm('¿Borrar el campo y todos sus valores?')">
-              {% csrf_token %}<input type="hidden" name="que" value="campo">
-              <input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ c.pk }}">
-              <button class="boton peligro pequeno">Borrar</button>
-            </form>
-          </td>
-        </tr>
+        <li><button type="button" class="nombre" data-editar="campo" data-id="{{ c.pk }}" data-valor="{{ c.nombre }}" data-tipo="{{ c.tipo }}" data-opciones="{{ c.opciones|join:', ' }}">{{ c.nombre }}</button>
+          <span class="uso">{{ c.get_tipo_display }}{% if c.opciones %}: {{ c.opciones|join:", " }}{% endif %}</span>
+          <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" data-confirma="¿Borrar el campo «{{ c.nombre }}» y sus valores en todos los documentos?">
+            {% csrf_token %}<input type="hidden" name="que" value="campo"><input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ c.pk }}">
+            <button class="boton icono suave" title="Borrar" aria-label="Borrar {{ c.nombre }}">{% icono 'papelera' %}</button>
+          </form></li>
       {% endfor %}
-      </tbody>
-    </table>
+    </ul>
     <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="linea">
       {% csrf_token %}<input type="hidden" name="que" value="campo">
-      <input type="text" name="nombre" placeholder="Nombre del campo" required>
-      <select name="tipo">{% for clave, etiqueta in tipos_campo %}<option value="{{ clave }}">{{ etiqueta }}</option>{% endfor %}</select>
-      <input type="text" name="opciones" placeholder="Opciones separadas por comas (solo listas)">
+      <input type="text" name="nombre" placeholder="Campo nuevo" required maxlength="120">
+      <select name="tipo" aria-label="Tipo de campo">{% for clave, etiqueta in tipos_campo %}<option value="{{ clave }}">{{ etiqueta }}</option>{% endfor %}</select>
+      <input type="text" name="opciones" placeholder="Opciones, separadas por comas (solo listas)">
       <button class="boton principal">Añadir</button>
     </form>
   </section>
 
-  <section class="bloque">
-    <h2>Búsquedas guardadas</h2>
-    <p class="nada">Fija una búsqueda en el desplegable de colecciones. Copia lo que va después de la «?» en la
-       barra de direcciones cuando tengas los filtros puestos como quieres.</p>
-    <div class="nube">
+  <section class="bloque" id="guardada">
+    <h2>Búsquedas guardadas <small>{{ guardadas|length }}</small></h2>
+    <p class="nada">Para crear una, pon los filtros que quieras en la biblioteca y pulsa «Guardar búsqueda».</p>
+    <ul class="filas">
       {% for g in guardadas %}
-        <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="pildora">
-          {% csrf_token %}<input type="hidden" name="que" value="guardada">
-          <input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ g.pk }}">
-          <span>{{ g.icono }} {{ g.nombre }}</span><button title="Borrar">×</button>
-        </form>
+        <li><button type="button" class="nombre" data-editar="guardada" data-id="{{ g.pk }}" data-valor="{{ g.nombre }}" data-consulta="{{ g.consulta }}" data-icono="{{ g.icono }}">{% icono 'guardada' %}{{ g.nombre }}</button>
+          <span class="uso"><a href="{% url 'biblioteca:biblioteca' %}?{{ g.consulta }}">Abrir</a></span>
+          <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" data-confirma="¿Borrar la búsqueda «{{ g.nombre }}»?">
+            {% csrf_token %}<input type="hidden" name="que" value="guardada"><input type="hidden" name="accion" value="borrar"><input type="hidden" name="id" value="{{ g.pk }}">
+            <button class="boton icono suave" title="Borrar" aria-label="Borrar {{ g.nombre }}">{% icono 'papelera' %}</button>
+          </form></li>
       {% endfor %}
-    </div>
-    <form method="post" action="{% url 'biblioteca:organizar_guardar' %}" class="linea">
-      {% csrf_token %}<input type="hidden" name="que" value="guardada">
-      <input type="text" name="icono" value="🔎" size="2">
-      <input type="text" name="nombre" placeholder="Nombre" required>
-      <input type="text" name="consulta" placeholder="vista=&amp;etiqueta=3&amp;orden=fecha" required>
-      <button class="boton principal">Añadir</button>
-    </form>
+    </ul>
   </section>
 </main>
+
+{% comment %}Un solo cuadro para editar lo que sea: se enseñan los campos que tocan.{% endcomment %}
+<dialog id="dialogo-editar" class="modal pequena">
+  <form method="post" action="{% url 'biblioteca:organizar_guardar' %}">
+    {% csrf_token %}<input type="hidden" name="que"><input type="hidden" name="id"><input type="hidden" name="icono"><input type="hidden" name="consulta">
+    <div class="cabecera-modal"><h2>Editar</h2></div>
+    <label>Nombre<input type="text" name="nombre" required maxlength="120"></label>
+    <div data-solo="etiqueta">
+      <label>Cuelga de<select name="padre"><option value="">Nada: está en la raíz</option>
+        {% for e in arbol %}<option value="{{ e.pk }}">{{ e.ruta_nombre }}</option>{% endfor %}</select></label>
+      <div class="linea"><label>Color<input type="color" name="color"></label>
+      <label class="interruptor"><input type="checkbox" name="inbox" value="1"> Ponérsela a lo que llegue por el buzón</label></div>
+    </div>
+    <div data-solo="campo">
+      <label>Tipo<select name="tipo">{% for clave, etiqueta in tipos_campo %}<option value="{{ clave }}">{{ etiqueta }}</option>{% endfor %}</select></label>
+      <label>Opciones de la lista<input type="text" name="opciones" placeholder="Separadas por comas"></label>
+    </div>
+    <div class="pie-modal"><span></span><button type="button" class="boton" data-cierra>Cancelar</button>
+      <button class="boton principal">Guardar</button></div>
+  </form>
+</dialog>
 {% endblock %}

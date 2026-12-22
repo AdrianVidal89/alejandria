@@ -1,59 +1,67 @@
 {% extends "biblioteca/base.html" %}
 {% load biblioteca_extras %}
 {% block titulo %}{{ filtros.q|default:"Biblioteca" }} · Alejandria{% endblock %}
-{% block cuerpo %}vista-biblioteca nav-{{ navegacion }}{% endblock %}
+{% block cuerpo %}vista-biblioteca nav-{{ navegacion }}{% if elegido %} con-ficha{% endif %}{% endblock %}
+{% block nav_biblioteca %}activo{% endblock %}
 
 {% comment %}
 Dos formas de recorrer lo mismo, y el interruptor para cambiar:
 
-· «Alejandria» — filtros por etiqueta, corresponsal, tipo y año encima de la
-  lista. Es la forma de buscar sin saber dónde está algo.
-· «Clásico» — el árbol de carpetas del disco a la izquierda, al estilo de
-  DevonThink o del Finder. Es la forma de ir a donde ya sabes que está.
+· «Filtros» — por etiqueta, corresponsal, tipo y año encima de la lista. Es la
+  forma de buscar sin saber dónde está algo.
+· «Carpetas» — el árbol del disco a la izquierda, al estilo de DevonThink o del
+  Finder. Es la forma de ir a donde ya sabes que está.
 
-Al pasar a clásico se sueltan los filtros y se conserva solo la carpeta: con
+Al pasar a carpetas se sueltan los filtros y se conserva solo la carpeta: con
 una etiqueta puesta, una carpeta podría salir vacía sin que se entienda por qué.
 Al volver no se suelta nada, que los filtros son el modo de trabajar de allí.
 {% endcomment %}
 {% block interruptor_nav %}
-<div class="interruptor-nav" role="group" aria-label="Forma de navegar">
-  <a class="{% if navegacion == 'clasico' %}activo{% endif %}"
-     href="?{% consulta nav='clasico' etiqueta=None corresponsal=None tipo=None anio=None ext=None vista=None modo_etiquetas=None %}"
-     title="Navegar por las carpetas del disco, como en DevonThink">
-    <i aria-hidden="true">📂</i><span>Clásico</span></a>
+<div class="segmentado interruptor-nav" role="group" aria-label="Forma de navegar">
   <a class="{% if navegacion != 'clasico' %}activo{% endif %}"
      href="?{% consulta nav='alejandria' %}"
-     title="Filtrar por etiquetas, corresponsal, tipo y año">
-    <i aria-hidden="true">🏷️</i><span>Alejandria</span></a>
+     title="Filtrar por etiquetas, corresponsal, tipo y año">{% icono 'etiqueta' %}<span>Filtros</span></a>
+  <a class="{% if navegacion == 'clasico' %}activo{% endif %}"
+     href="?{% consulta nav='clasico' etiqueta=None corresponsal=None tipo=None anio=None ext=None vista=None modo_etiquetas=None %}"
+     title="Navegar por las carpetas del disco, como en DevonThink">{% icono 'carpeta' %}<span>Carpetas</span></a>
 </div>
 {% endblock %}
 
 {% block contenido %}
-<nav class="barra-filtros" id="barra-filtros">
-  {% if navegacion == 'clasico' %}
-    {% include "biblioteca/partes/migas.html" %}
-  {% else %}
-    {% include "biblioteca/partes/filtros.html" %}
-  {% endif %}
-</nav>
+<div class="barra-filtros" id="barra-filtros">
+  {% if navegacion == 'clasico' %}{% include "biblioteca/partes/migas.html" %}
+  {% else %}{% include "biblioteca/partes/filtros.html" %}{% endif %}
+</div>
 
 <main class="paneles" id="marco">
   {% if navegacion == 'clasico' %}
-    <aside class="panel arbol" id="arbol-carpetas">
-      {% include "biblioteca/partes/carpetas.html" %}
-    </aside>
+    <aside class="panel arbol" id="arbol-carpetas">{% include "biblioteca/partes/carpetas.html" %}</aside>
     <div class="tirador" data-tira="arbol" data-lado="izquierda" title="Arrastra para cambiar el ancho"></div>
   {% endif %}
 
-  <section class="panel central" id="central">
-    {% include "biblioteca/partes/lista.html" %}
-  </section>
+  <div class="columna-lista">
+    <section class="panel central" id="central">{% include "biblioteca/partes/lista.html" %}</section>
+    {% include "biblioteca/partes/seleccion.html" %}
+  </div>
 
   <div class="tirador" data-tira="detalle" title="Arrastra para cambiar el ancho"></div>
 
-  <aside class="panel detalle" id="detalle">
+  <aside class="panel detalle" id="detalle" aria-label="Ficha del documento">
     {% if actual %}{% include "biblioteca/partes/panel.html" %}
-    {% else %}<div class="vacio-detalle">Ningún documento seleccionado</div>{% endif %}
+    {% else %}<div class="vacio-detalle">{% icono 'tipo' 40 %}<p>Elige un documento para verlo aquí</p></div>{% endif %}
   </aside>
 </main>
+
+<datalist id="carpetas-biblioteca">{% for c in carpetas %}<option value="{{ c }}">{% endfor %}</datalist>
+
+<dialog id="dialogo-guardar-busqueda" class="modal pequena">
+  <form method="post" action="{% url 'biblioteca:organizar_guardar' %}">
+    {% csrf_token %}<input type="hidden" name="que" value="guardada"><input type="hidden" name="consulta">
+    <div class="cabecera-modal"><h2>Guardar esta búsqueda</h2></div>
+    <p class="nada">Quedará en «Colección», y se pone al día sola: enseña lo que cumpla estos filtros cada vez que la abras.</p>
+    <label>Nombre<input type="text" name="nombre" maxlength="120" required placeholder="Facturas de la luz"></label>
+    <div class="pie-modal"><span></span><button type="button" class="boton" data-cierra>Cancelar</button>
+      <button class="boton principal">Guardar</button></div>
+  </form>
+</dialog>
 {% endblock %}

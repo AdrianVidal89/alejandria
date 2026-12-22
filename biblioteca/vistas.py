@@ -5,6 +5,7 @@ refrescan pidiendo trozos de HTML (el parámetro `parcial`), así que no hay
 framework de JavaScript, ni compilación, ni un solo megabyte de node_modules.
 """
 import datetime as dt
+import hashlib
 import logging
 import os
 import re
@@ -20,23 +21,28 @@ from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import Count, Sum
 from django.http import (
     FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse,
 )
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.cache import get_conditional_response
+from django.utils.http import http_date, url_has_allowed_host_and_scheme
+from django.templatetags.static import static
 from django.views.decorators.http import require_POST
 
 from . import busqueda, carpetas as arbol_carpetas, escaner, miniaturas, vista_previa
 from .models import (
     BusquedaGuardada, CampoPersonalizado, Corresponsal, Documento, Etiqueta,
-    Registro, TipoDocumento, ValorCampo,
+    Registro, TipoDocumento, ValorCampo, normaliza,
 )
 from .vistas_filtros import (
-    ORDENES, conjunto, consulta_actual, cuenta_por_rama, enteros, filtrar,
-    modo_etiquetas, recuento_etiquetas, recuento_simple,
+    FACETAS, ORDENES, _etiquetas, conjunto, cuenta_por_rama, dentro_de, en_arbol,
+    enteros, es_entero, filtrar, modo_etiquetas, recuento_etiquetas, recuento_simple,
+    sin_clasificar, solo_de_esta_carpeta,
 )
 
 log = logging.getLogger(__name__)
@@ -68,32 +74,22 @@ def _arbol_etiquetas(peticion):
     Una etiqueta con descendencia visible se queda aunque ella misma no cruce:
     si se fuera, sus hijas colgarían de la nada.
     """
-    resultado, alcance, propios = recuento_etiquetas(peticion)
+    resultado, alcance, _ = recuento_etiquetas(peticion)
     elegidas = set(enteros(peticion, "etiqueta"))
     exigir_todas = modo_etiquetas(peticion) == "y"
 
-    etiquetas = list(Etiqueta.objects.all())
-    hijas = {}
-    for e in etiquetas:
-        hijas.setdefault(e.padre_id, []).append(e)
-
-    def rama(padre_id, nivel=0):
-        salida = []
-        for e in sorted(hijas.get(padre_id, []), key=lambda x: x.nombre.lower()):
-            debajo = rama(e.pk, nivel + 1)
-            e.nivel = nivel
-            e.total = resultado.get(e.pk, 0)
-            e.alcance = alcance.get(e.pk, 0)
-            e.propios = propios.get(e.pk, 0)
-            e.elegida = e.pk in elegidas
-            e.sin_cruce = exigir_todas and not e.elegida and not e.total
-            e.tiene_hijas = bool(hijas.get(e.pk))
-            if e.elegida or debajo or (e.alcance and not e.sin_cruce):
-                salida.append(e)
-                salida.extend(debajo)
-        return salida
-
-    return rama(None)
+    salida = []
+    for e in reversed(_etiquetas(peticion)):  # las hijas antes que su madre
+        e.total = resultado.get(e.pk, 0)
+        e.alcance = alcance.get(e.pk, 0)
+        e.elegida = e.pk in elegidas
+        e.sin_cruce = exigir_todas and not e.elegida and not e.total
+        debajo = any(h.visible for h in e.hijas_arbol)
+        e.visible = e.elegida or debajo or bool(e.alcance and not e.sin_cruce)
+        if e.visible:
+            salida.append(e)
+    salida.reverse()
+    return salida
 
 
 def _arbol_completo():
@@ -107,30 +103,18 @@ def _arbol_completo():
     `propios` son los documentos que llevan puesta esa etiqueta; `alcance`
     cuenta además los de sus hijas, sin repetir los que llevan las dos.
     """
-    alcance, propios = cuenta_por_rama(Documento.objects.visibles())
-
-    hijas = {}
-    for e in Etiqueta.objects.all():
-        hijas.setdefault(e.padre_id, []).append(e)
-
-    def rama(padre_id, nivel=0):
-        salida = []
-        for e in sorted(hijas.get(padre_id, []), key=lambda x: x.nombre.lower()):
-            e.nivel = nivel
-            e.propios = propios.get(e.pk, 0)
-            e.alcance = alcance.get(e.pk, 0)
-            e.tiene_hijas = bool(hijas.get(e.pk))
-            salida.append(e)
-            salida.extend(rama(e.pk, nivel + 1))
-        return salida
-
-    return rama(None)
+    arbol = en_arbol()
+    alcance, propios = cuenta_por_rama(Documento.objects.visibles(), arbol)
+    for e in arbol:
+        e.propios = propios.get(e.pk, 0)
+        e.alcance = alcance.get(e.pk, 0)
+    return arbol
 
 
 def contexto_lateral(peticion):
     cuenta_corr = recuento_simple(peticion, "corresponsal", "corresponsal")
     cuenta_tipo = recuento_simple(peticion, "tipo", "tipo")
-    cuenta_anio = recuento_simple(peticion, "anio", "fecha__year")
+    cuenta_anio = recuento_simple(peticion, "anio", "fecha")
 
     elegidos_corr = set(enteros(peticion, "corresponsal"))
     elegidos_tipo = set(enteros(peticion, "tipo"))
@@ -172,8 +156,6 @@ def contexto_lateral(peticion):
         "tipos": tipos,
         "anios": anios,
         "guardadas": BusquedaGuardada.objects.all(),
-        "campos": CampoPersonalizado.objects.all(),
-        "carpetas": escaner.carpetas(),
         "totales": {
             "todos": ambito.count(),
             # Este se cuenta sobre toda la biblioteca, no sobre lo filtrado: es
@@ -181,18 +163,15 @@ def contexto_lateral(peticion):
             # estés mirando otra cosa.
             "por_revisar": Documento.objects.filter(papelera=False, por_revisar=True).count(),
             "favoritos": ambito.filter(favorito=True).count(),
-            "sin_clasificar": ambito.filter(
-                etiquetas__isnull=True, corresponsal__isnull=True, tipo__isnull=True
-            ).count(),
+            "sin_clasificar": sin_clasificar(ambito).count(),
+            "duplicados": ambito.duplicados().count(),
             "problemas": ambito.exclude(estado=Documento.OK).count(),
             "papelera": Documento.objects.filter(papelera=True).count(),
             # Lo que sigue físicamente en la carpeta del buzón. No es lo mismo
             # que «Recién llegados»: eso se apaga en cuanto catalogas, pero el
             # fichero se queda ahí hasta que lo mueves a su carpeta.
             "en_buzon": (
-                Documento.objects.filter(
-                    papelera=False, ruta__startswith=f"{settings.CARPETA_BUZON}/"
-                ).count()
+                dentro_de(Documento.objects.visibles(), settings.CARPETA_BUZON).count()
                 if settings.CARPETA_BUZON else 0
             ),
         },
@@ -209,7 +188,8 @@ def _filtros_activos(peticion):
     if get.get("q"):
         activos.append({"clase": "busqueda", "clave": "q", "valor": None,
                         "texto": f"«{get['q']}»"})
-    for e in Etiqueta.objects.filter(pk__in=enteros(peticion, "etiqueta")):
+    elegidas = set(enteros(peticion, "etiqueta"))
+    for e in (x for x in _etiquetas(peticion) if x.pk in elegidas):
         activos.append({"clase": "etiqueta", "clave": "etiqueta", "valor": e.pk,
                         "texto": e.ruta_nombre, "color": e.color})
     for c in Corresponsal.objects.filter(pk__in=enteros(peticion, "corresponsal")):
@@ -239,21 +219,14 @@ def _navegacion(peticion):
     en lista o en rejilla: quien trabaja a carpetas no quiere volver a pulsarlo
     en cada visita.
     """
-    pedido = peticion.GET.get("nav") or peticion.COOKIES.get("nav")
+    pedido = peticion.GET.get("nav")
+    if not pedido and any(peticion.GET.get(c) for c in ("vista", *FACETAS)):
+        # Un enlace con filtros («Recién llegados», una etiqueta desde Organizar)
+        # se enseña con filtros aunque se trabaje a carpetas: recortado a la raíz
+        # saldría vacío. La costumbre guardada no se toca.
+        return "alejandria"
+    pedido = pedido or peticion.COOKIES.get("nav")
     return pedido if pedido in NAVEGACIONES else "alejandria"
-
-
-def _solo_de_esta_carpeta(qs, carpeta):
-    """Deja fuera lo que está en las subcarpetas: un navegador de archivos.
-
-    El filtro normal de carpeta incluye toda la rama (que es lo que se quiere al
-    filtrar), pero al navegar por carpetas se espera lo contrario: al entrar en
-    `Finanzas` salen sus papeles, no los de `Finanzas/Nominas`. Esos están un
-    clic más adentro.
-    """
-    if carpeta:
-        return qs.exclude(ruta__regex=rf"^{re.escape(carpeta)}/.*/")
-    return qs.exclude(ruta__contains="/")
 
 
 def contexto_carpetas(carpeta, carpetas_disco):
@@ -277,25 +250,40 @@ def contexto_carpetas(carpeta, carpetas_disco):
 
 
 # --- Listado ------------------------------------------------------------------
+PRESENTACIONES = ("lista", "rejilla")
+
+
+def _presentacion(peticion):
+    pedida = peticion.GET.get("modo") or peticion.COOKIES.get("modo")
+    return pedida if pedida in PRESENTACIONES else "lista"
+
+
 @acceso
 def biblioteca(peticion):
+    """La página entera o, con `parcial=filtrado`, solo la barra y la lista.
+
+    Lo segundo es lo que pide el navegador al tocar un filtro, buscar o pasar de
+    página: la ficha de la derecha no cambia, así que ni se calcula ni se manda.
+    """
     inicio = time.perf_counter()
     qs, filtros = filtrar(peticion)
     navegacion = _navegacion(peticion)
     # Al buscar no se recorta a la carpeta: se busca en toda su rama, como en el
     # Finder. Recortar dejaría búsquedas vacías sin que se entienda por qué.
     if navegacion == "clasico" and not filtros["q"]:
-        qs = _solo_de_esta_carpeta(qs, filtros["carpeta"])
-    paginador = Paginator(qs, settings.PAGINADO)
-    pagina = paginador.get_page(peticion.GET.get("pagina"))
+        qs = solo_de_esta_carpeta(qs, filtros["carpeta"])
+    pagina = Paginator(qs, settings.PAGINADO).get_page(peticion.GET.get("pagina"))
     pagina.object_list = list(pagina.object_list)  # que la consulta cuente en el tiempo
     duracion_ms = round((time.perf_counter() - inicio) * 1000)
 
-    seleccion = peticion.GET.get("doc")
+    parcial = peticion.GET.get("parcial") == "filtrado"
+    seleccion = peticion.GET.get("doc", "")
     actual = None
-    if seleccion and str(seleccion).isdigit():
-        actual = Documento.objects.filter(pk=seleccion).first()
-    if actual is None and pagina.object_list:
+    if es_entero(seleccion):
+        actual = next((d for d in pagina.object_list if d.pk == int(seleccion)), None)
+        if actual is None:
+            actual = Documento.objects.con_relaciones().filter(pk=int(seleccion)).first()
+    if actual is None and pagina.object_list and not parcial:
         actual = pagina.object_list[0]
 
     contexto = {
@@ -303,31 +291,43 @@ def biblioteca(peticion):
         "filtros": filtros,
         "ordenes": ORDENES,
         "actual": actual,
-        "presentacion": peticion.GET.get("modo", peticion.COOKIES.get("modo", "lista")),
+        "elegido": es_entero(seleccion) and actual is not None,
+        "presentacion": _presentacion(peticion),
         "navegacion": navegacion,
-        "consulta": consulta_actual(peticion),
         "duracion_ms": duracion_ms,
-        **contexto_lateral(peticion),
     }
+    # Cada modo calcula solo lo que enseña: en el clásico no hay facetas.
     if navegacion == "clasico":
-        contexto.update(contexto_carpetas(filtros["carpeta"], contexto["carpetas"]))
-    if actual is not None:
-        contexto.update(_contexto_documento(actual))
+        contexto.update(contexto_carpetas(filtros["carpeta"], escaner.carpetas()))
+    else:
+        contexto.update(contexto_lateral(peticion))
 
-    parcial = peticion.GET.get("parcial")
-    if parcial == "lista":
-        return render(peticion, "biblioteca/partes/lista.html", contexto)
-    if parcial in ("filtros", "lateral"):
-        return render(peticion, "biblioteca/partes/filtros.html", contexto)
-    respuesta = render(peticion, "biblioteca/biblioteca.html", contexto)
-    if peticion.GET.get("modo"):
-        respuesta.set_cookie("modo", contexto["presentacion"], max_age=60 * 60 * 24 * 365)
-    if peticion.GET.get("nav"):
-        respuesta.set_cookie("nav", navegacion, max_age=60 * 60 * 24 * 365)
+    if parcial:
+        respuesta = render(peticion, "biblioteca/partes/filtrado.html", contexto)
+    else:
+        contexto.update(_contexto_catalogo())
+        if actual is not None:
+            contexto.update(_contexto_documento(actual, contexto))
+        respuesta = render(peticion, "biblioteca/biblioteca.html", contexto)
+    respuesta["Cache-Control"] = "private, no-store"
+    if peticion.GET.get("modo") in PRESENTACIONES:
+        respuesta.set_cookie("modo", contexto["presentacion"], max_age=60 * 60 * 24 * 365, samesite="Lax")
+    if peticion.GET.get("nav") in NAVEGACIONES:
+        respuesta.set_cookie("nav", navegacion, max_age=60 * 60 * 24 * 365, samesite="Lax")
     return respuesta
 
 
-def _contexto_documento(doc):
+def _contexto_catalogo():
+    """Todo lo que se puede elegir: lo comparten la ficha y la barra de selección."""
+    return {
+        "carpetas": escaner.carpetas(),
+        "etiquetas_todas": en_arbol(),
+        "corresponsales_todos": list(Corresponsal.objects.all()),
+        "tipos_todos": list(TipoDocumento.objects.all()),
+    }
+
+
+def _contexto_documento(doc, catalogo=None):
     """Solo se muestran los campos que este documento usa.
 
     Enseñar los quince campos de la biblioteca en cada ficha es ruido: la mayoría
@@ -335,26 +335,82 @@ def _contexto_documento(doc):
     """
     usados = list(doc.valores.select_related("campo").order_by("campo__nombre"))
     ids_usados = {v.campo_id for v in usados}
+    copias = []
+    if doc.hash:
+        copias = list(Documento.objects.visibles().filter(hash=doc.hash).exclude(pk=doc.pk)[:5])
     return {
+        **(catalogo if catalogo and "tipos_todos" in catalogo else _contexto_catalogo()),
         "doc": doc,
+        "existe": doc.existe,
+        "copias": copias,
         # Un conjunto de claves: preguntar «e in doc.etiquetas.all» en la
         # plantilla lanzaba una consulta por cada etiqueta de la biblioteca.
         "etiquetas_doc": set(doc.etiquetas.values_list("pk", flat=True)),
         "campos_usados": usados,
-        "campos_disponibles": CampoPersonalizado.objects.exclude(pk__in=ids_usados),
+        "campos_disponibles": [
+            c for c in CampoPersonalizado.objects.all() if c.pk not in ids_usados
+        ],
         "tipos_campo": CampoPersonalizado.TIPOS,
-        "carpetas": escaner.carpetas(),
-        "etiquetas_todas": Etiqueta.objects.all(),
-        "corresponsales_todos": Corresponsal.objects.all(),
-        "tipos_todos": TipoDocumento.objects.all(),
     }
 
 
 @acceso
 def panel(peticion, pk):
-    doc = get_object_or_404(Documento, pk=pk)
+    doc = get_object_or_404(Documento.objects.con_relaciones(), pk=pk)
     Documento.objects.filter(pk=pk).update(abierto=timezone.now())
     return render(peticion, "biblioteca/partes/panel.html", _contexto_documento(doc))
+
+
+@acceso
+def afines(peticion, pk):
+    """«Véase también» y las sugerencias para catalogar. Se pide aparte, cuando
+    la ficha ya está pintada, para no hacerla esperar."""
+    doc = get_object_or_404(Documento.objects.con_relaciones(), pk=pk)
+    vecinos = busqueda.parecidos(doc)
+    return render(peticion, "biblioteca/partes/afines.html", {
+        "doc": doc, "parecidos": vecinos[:5], "sugerencias": busqueda.sugerencias(doc, vecinos),
+    })
+
+
+@acceso
+def rapido(peticion):
+    """Lo que alimenta la paleta (Ctrl+K): un poco de todo lo que casa."""
+    texto = peticion.GET.get("q", "").strip()
+    clave = normaliza(texto)
+    base = reverse("biblioteca:biblioteca")
+    grupos = []
+
+    qs, consulta = busqueda.filtrar(Documento.objects.visibles(), texto)
+    if consulta:
+        docs = busqueda.por_relevancia(qs, consulta).select_related("corresponsal")[:7]
+    else:
+        docs = qs.filter(abierto__isnull=False).select_related("corresponsal").order_by("-abierto")[:7]
+    grupos.append(("Documentos" if consulta else "Vistos hace poco", [
+        {"id": d.pk, "texto": d.titulo, "familia": d.familia, "formato": d.formato_corto,
+         "detalle": " · ".join(filter(None, [
+             str(d.corresponsal or ""), d.fecha.strftime("%d/%m/%Y") if d.fecha else ""]))}
+        for d in docs]))
+    if clave:
+        def casan(objetos, nombre, icono, enlace):
+            return [
+                {"texto": nombre(o), "icono": icono, "url": f"{base}?{enlace(o)}"}
+                for o in objetos if clave in normaliza(nombre(o))
+            ][:5]
+
+        grupos += [
+            ("Etiquetas", casan(en_arbol(), lambda e: e.ruta_nombre, "etiqueta",
+                                lambda e: f"etiqueta={e.pk}")),
+            ("Corresponsales", casan(Corresponsal.objects.all(), str, "corresponsal",
+                                     lambda c: f"corresponsal={c.pk}")),
+            ("Tipos", casan(TipoDocumento.objects.all(), str, "tipo",
+                            lambda t: f"tipo={t.pk}")),
+            ("Carpetas", casan(escaner.carpetas(), str, "carpeta",
+                               lambda c: f"nav=clasico&carpeta={quote(c)}")),
+            ("Búsquedas guardadas", casan(BusquedaGuardada.objects.all(), str, "guardada",
+                                          lambda g: g.consulta)),
+        ]
+    return JsonResponse({"grupos": [
+        {"nombre": nombre, "filas": filas} for nombre, filas in grupos if filas]})
 
 
 @acceso
@@ -363,41 +419,69 @@ def documento(peticion, pk):
     return redirect(f"{reverse('biblioteca:biblioteca')}?doc={doc.pk}")
 
 
+def _volver(peticion, por_defecto, clave="volver"):
+    """Redirige a donde diga el formulario, solo si es de esta misma web."""
+    destino = peticion.POST.get(clave) or peticion.GET.get(clave) or ""
+    if url_has_allowed_host_and_scheme(destino, {peticion.get_host()}, peticion.is_secure()):
+        return redirect(destino)
+    return redirect(por_defecto)
+
+
 # --- Edición ------------------------------------------------------------------
 @acceso
 @require_POST
 def guardar(peticion, pk):
-    doc = get_object_or_404(Documento, pk=pk)
-    datos = peticion.POST
+    doc = get_object_or_404(Documento.objects.con_relaciones(), pk=pk)
+    fecha = peticion.POST.get("fecha", "").strip()
+    try:
+        fecha = dt.date.fromisoformat(fecha) if fecha else None
+    except ValueError:
+        return HttpResponseBadRequest("La fecha no es válida")
+    # Todo o nada, y el índice de búsqueda se reescribe una vez al final.
+    with busqueda.aplazar(), transaction.atomic():
+        _guardar(doc, fecha, peticion.POST)
+    if not peticion.headers.get("X-Parcial"):
+        return redirect(f"{reverse('biblioteca:biblioteca')}?doc={doc.pk}")
+    doc = Documento.objects.con_relaciones().get(pk=pk)
+    return render(peticion, "biblioteca/partes/panel.html", {
+        **_contexto_documento(doc),
+        # Su fila de la lista, ya puesta al día, para cambiarla en el sitio.
+        "con_fila": True, "presentacion": _presentacion(peticion), "actual": doc,
+    })
 
+
+def _existente(Modelo, valor):
+    """El identificador si es de verdad de alguien; si no, ninguno."""
+    if es_entero(valor) and Modelo.objects.filter(pk=int(valor)).exists():
+        return int(valor)
+    return None
+
+
+def _guardar(doc, fecha, datos):
     doc.titulo = datos.get("titulo", doc.titulo).strip()[:300] or doc.titulo
     doc.notas = datos.get("notas", doc.notas)
     doc.favorito = datos.get("favorito") in ("1", "on", "true")
-
-    fecha = datos.get("fecha", "").strip()
-    doc.fecha = dt.date.fromisoformat(fecha) if fecha else None
+    doc.fecha = fecha
 
     nombre_corresponsal = datos.get("corresponsal_nuevo", "").strip()
     if nombre_corresponsal:
         doc.corresponsal, _ = Corresponsal.objects.get_or_create(nombre=nombre_corresponsal[:190])
     else:
-        valor = datos.get("corresponsal", "")
-        doc.corresponsal_id = int(valor) if valor.isdigit() else None
+        doc.corresponsal_id = _existente(Corresponsal, datos.get("corresponsal", ""))
 
     nombre_tipo = datos.get("tipo_nuevo", "").strip()
     if nombre_tipo:
         doc.tipo, _ = TipoDocumento.objects.get_or_create(nombre=nombre_tipo[:190])
     else:
-        valor = datos.get("tipo", "")
-        doc.tipo_id = int(valor) if valor.isdigit() else None
+        doc.tipo_id = _existente(TipoDocumento, datos.get("tipo", ""))
 
-    doc.save()
-
-    etiquetas = [int(v) for v in datos.getlist("etiquetas") if v.isdigit()]
-    nuevas = [n.strip() for n in datos.get("etiquetas_nuevas", "").split(",") if n.strip()]
-    for nombre in nuevas:
-        etiqueta, _ = Etiqueta.objects.get_or_create(nombre=nombre[:128], padre=None)
-        etiquetas.append(etiqueta.pk)
+    etiquetas = set(Etiqueta.objects.filter(
+        pk__in=[int(v) for v in datos.getlist("etiquetas") if es_entero(v)]
+    ).values_list("pk", flat=True))
+    for nombre in datos.get("etiquetas_nuevas", "").split(","):
+        nombre = nombre.strip()[:128]
+        if nombre:
+            etiquetas.add(_etiqueta_por_nombre(nombre).pk)
     doc.etiquetas.set(etiquetas)
 
     # Catalogar es lo que saca un documento de «Recién llegados»: en cuanto
@@ -405,23 +489,21 @@ def guardar(peticion, pk):
     # la ficha manda por encima de eso, en los dos sentidos.
     marca = datos.get("revisado", "")
     if marca == "0":
-        pendiente = True
+        doc.por_revisar = True
     elif marca in ("1", "on", "true"):
-        pendiente = False
-    else:
-        pendiente = doc.por_revisar and not (
-            doc.corresponsal_id or doc.tipo_id or doc.etiquetas.exists()
-        )
-    if pendiente != doc.por_revisar:
-        doc.por_revisar = pendiente
-        doc.save(update_fields=["por_revisar"])
+        doc.por_revisar = False
+    elif doc.corresponsal_id or doc.tipo_id or etiquetas:
+        doc.por_revisar = False
+    doc.save()
 
     # Crear un campo que no existía en toda la biblioteca, desde la propia ficha.
     nombre_campo = datos.get("campo_nuevo_nombre", "").strip()
     if nombre_campo:
+        tipo = datos.get("campo_nuevo_tipo", "")
         campo, _ = CampoPersonalizado.objects.get_or_create(
             nombre=nombre_campo[:190],
-            defaults={"tipo": datos.get("campo_nuevo_tipo", CampoPersonalizado.TEXTO)},
+            defaults={"tipo": tipo if tipo in dict(CampoPersonalizado.TIPOS)
+                      else CampoPersonalizado.TEXTO},
         )
         ValorCampo.objects.update_or_create(
             documento=doc, campo=campo,
@@ -433,23 +515,30 @@ def guardar(peticion, pk):
     # se conservan aunque queden vacías, o añadir un campo hoy y rellenarlo
     # mañana sería imposible. La × de la fila quita esa marca, y eso es lo que
     # borra el campo de este documento.
-    mantener = {int(v) for v in datos.getlist("campo_mantener") if v.isdigit()}
+    mantener = {int(v) for v in datos.getlist("campo_mantener") if es_entero(v)}
+    puestos = {v.campo_id: v for v in doc.valores.all()}
     for campo in CampoPersonalizado.objects.all():
         clave = f"campo_{campo.pk}"
         if clave not in datos:
             continue
-        valor = datos.get(clave, "").strip()
-        if valor or campo.pk in mantener:
-            ValorCampo.objects.update_or_create(
-                documento=doc, campo=campo, defaults={"valor": valor}
-            )
-        else:
-            ValorCampo.objects.filter(documento=doc, campo=campo).delete()
+        valor, puesto = datos.get(clave, "").strip(), puestos.get(campo.pk)
+        if not valor and campo.pk not in mantener:
+            if puesto:
+                puesto.delete()
+        elif puesto is None:
+            ValorCampo.objects.create(documento=doc, campo=campo, valor=valor)
+        elif puesto.valor != valor:
+            puesto.valor = valor
+            puesto.save(update_fields=["valor"])
 
-    busqueda.indexar(doc)
-    if peticion.headers.get("X-Parcial"):
-        return render(peticion, "biblioteca/partes/panel.html", _contexto_documento(doc))
-    return redirect(f"{reverse('biblioteca:biblioteca')}?doc={doc.pk}")
+
+def _etiqueta_por_nombre(nombre):
+    """La que ya se llame así (dé igual dónde cuelgue y con qué mayúsculas) o
+    una nueva en la raíz. Escribir «iberdrola» no debe crear una segunda."""
+    clave = normaliza(nombre)
+    iguales = [e for e in Etiqueta.objects.all() if normaliza(e.nombre) == clave]
+    return min(iguales, key=lambda e: e.padre_id or 0) if iguales else Etiqueta.objects.create(
+        nombre=nombre)
 
 
 @acceso
@@ -470,7 +559,7 @@ def mover(peticion, pk):
         return HttpResponseBadRequest(f"No se ha podido mover: {e}")
     if peticion.headers.get("X-Parcial"):
         return JsonResponse({"ok": True, "ruta": doc.ruta})
-    return redirect(peticion.POST.get("volver") or doc.get_absolute_url())
+    return _volver(peticion, doc.get_absolute_url())
 
 
 @acceso
@@ -482,7 +571,7 @@ def descargar_varios(peticion):
     puede caer una selección de cientos de PDF. Compresión al mínimo, porque un
     PDF ya viene comprimido y lo único que se ganaría es calentar la CPU.
     """
-    ids = [int(v) for v in peticion.POST.getlist("ids") if v.isdigit()]
+    ids = [int(v) for v in peticion.POST.getlist("ids") if es_entero(v)]
     docs = [d for d in Documento.objects.filter(pk__in=ids) if d.existe]
     if not docs:
         return HttpResponseBadRequest("No hay documentos que descargar")
@@ -543,57 +632,68 @@ class _TemporalQueSeBorra:
 @require_POST
 def acciones(peticion):
     """Acciones sobre varios documentos a la vez (la selección de la lista)."""
-    ids = [int(v) for v in peticion.POST.getlist("ids") if v.isdigit()]
+    ids = [int(v) for v in peticion.POST.getlist("ids") if es_entero(v)]
     accion = peticion.POST.get("accion", "")
     qs = Documento.objects.filter(pk__in=ids)
     afectados = qs.count()
 
-    if accion == "etiquetar" and peticion.POST.get("etiqueta", "").isdigit():
-        etiqueta = Etiqueta.objects.get(pk=int(peticion.POST["etiqueta"]))
-        for doc in qs:
-            doc.etiquetas.add(etiqueta)
-    elif accion == "desetiquetar" and peticion.POST.get("etiqueta", "").isdigit():
-        etiqueta = Etiqueta.objects.get(pk=int(peticion.POST["etiqueta"]))
-        for doc in qs:
-            doc.etiquetas.remove(etiqueta)
-    elif accion == "corresponsal":
-        valor = peticion.POST.get("corresponsal", "")
-        qs.update(corresponsal_id=int(valor) if valor.isdigit() else None)
-    elif accion == "tipo":
-        valor = peticion.POST.get("tipo", "")
-        qs.update(tipo_id=int(valor) if valor.isdigit() else None)
+    def elegido(clave, Modelo):
+        """(vale, objeto). «0» es quitarlo a propósito; vacío, no haber elegido:
+        antes pulsar Asignar sin elegir nada borraba el corresponsal de todos."""
+        valor = peticion.POST.get(clave, "")
+        if valor == "0":
+            return True, None
+        objeto = Modelo.objects.filter(pk=int(valor)).first() if es_entero(valor) else None
+        return objeto is not None, objeto
+
+    if accion in ("etiquetar", "desetiquetar"):
+        _, etiqueta = elegido("etiqueta", Etiqueta)
+        if etiqueta is None:
+            return HttpResponseBadRequest("Elige primero una etiqueta")
+        if accion == "etiquetar":
+            etiqueta.documentos.add(*qs)
+        else:
+            etiqueta.documentos.remove(*qs)
+    elif accion in ("corresponsal", "tipo"):
+        vale, objeto = elegido(accion, Corresponsal if accion == "corresponsal" else TipoDocumento)
+        if not vale:
+            return HttpResponseBadRequest(f"Elige primero un {accion}")
+        qs.update(**{accion: objeto})
+        busqueda.indexar_ids(ids)
     elif accion == "mover":
         destino = peticion.POST.get("carpeta", "")
-        movidos = 0
+        afectados = 0
         for doc in qs:
             try:
                 escaner.mover(doc, destino)
-                movidos += 1
-            except (FileNotFoundError, ValueError, OSError) as e:
+                afectados += 1
+            except (ValueError, OSError) as e:
                 log.warning("No se pudo mover %s: %s", doc.pk, e)
-        afectados = movidos
     elif accion == "papelera":
         qs.update(papelera=True)
     elif accion == "restaurar":
         qs.update(papelera=False)
-    elif accion == "favorito":
-        qs.update(favorito=True)
+    elif accion in ("favorito", "no_favorito"):
+        qs.update(favorito=accion == "favorito")
     elif accion == "revisado":
         qs.update(por_revisar=False)
     elif accion == "borrar_definitivo":
-        # Borra la ficha, NUNCA el fichero del disco.
-        for doc in qs:
-            busqueda.borrar(doc.pk)
-            miniaturas.olvidar(doc)
+        # Borra la ficha, NUNCA el fichero del disco. Y solo si ya estaba en la
+        # papelera. Las señales limpian el índice y la miniatura.
+        qs = qs.filter(papelera=True)
+        afectados = qs.count()
         qs.delete()
     else:
         return HttpResponseBadRequest("Acción desconocida")
 
-    for doc in Documento.objects.filter(pk__in=ids):
-        busqueda.indexar(doc)
+    # Catalogar en bloque también cuenta como catalogar.
+    if accion in ("etiquetar", "corresponsal", "tipo") and peticion.POST.get(
+            "etiqueta" if accion == "etiquetar" else accion) != "0":
+        qs.filter(por_revisar=True).update(por_revisar=False)
+
     if peticion.headers.get("X-Parcial"):
-        return JsonResponse({"ok": True, "afectados": afectados})
-    return redirect(peticion.POST.get("volver") or reverse("biblioteca:biblioteca"))
+        return JsonResponse({"ok": True, "afectados": afectados, "pedidos": len(ids)})
+    return _volver(peticion, reverse("biblioteca:biblioteca"))
 
 
 # --- Ficheros -----------------------------------------------------------------
@@ -604,7 +704,6 @@ def fichero(peticion, pk, adjunto=False):
     if not ruta.is_file():
         Documento.objects.filter(pk=pk).update(estado=Documento.AUSENTE)
         raise Http404("El fichero ya no está en la carpeta.")
-    Documento.objects.filter(pk=pk).update(abierto=timezone.now())
     tipo = doc.mime or mimetypes.guess_type(ruta.name)[0] or "application/octet-stream"
     disposicion = "attachment" if adjunto else "inline"
     cabecera = f"{disposicion}; filename*=UTF-8''{quote(doc.nombre_fichero)}"
@@ -614,11 +713,75 @@ def fichero(peticion, pk, adjunto=False):
         # el PDF pese 300 MB.
         respuesta = HttpResponse(content_type=tipo)
         respuesta["X-Accel-Redirect"] = settings.ACCEL_PREFIJO + quote(doc.ruta)
-        respuesta["Content-Disposition"] = cabecera
-        return respuesta
-
-    respuesta = FileResponse(open(ruta, "rb"), content_type=tipo)
+    else:
+        respuesta = _entregar(peticion, ruta, tipo)
     respuesta["Content-Disposition"] = cabecera
+    if tipo in TIPOS_CON_SCRIPTS:
+        # Un HTML o un SVG abiertos tal cual correrían como parte de la aplicación.
+        respuesta["Content-Security-Policy"] = "sandbox"
+    return respuesta
+
+
+TIPOS_CON_SCRIPTS = {
+    "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+}
+_RANGO = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+class _Tramo:
+    """Un trozo de un fichero, con cara de fichero."""
+
+    def __init__(self, fichero, desde, cuantos):
+        self._f, self._quedan = fichero, cuantos
+        fichero.seek(desde)
+
+    def read(self, n=-1):
+        n = self._quedan if n < 0 else min(n, self._quedan)
+        datos = self._f.read(n) if n else b""
+        self._quedan -= len(datos)
+        return datos
+
+    def close(self):
+        self._f.close()
+
+
+def _entregar(peticion, ruta, tipo):
+    """El fichero, entero o a tramos, y un 304 si el navegador ya lo tiene.
+
+    Los tramos (`Range`) son lo que deja a PDF.js enseñar la primera página de
+    un escaneo de 200 MB sin bajárselo entero, y a Safari reproducir y saltar.
+    """
+    st = ruta.stat()
+    etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    respuesta = get_conditional_response(peticion, etag=etag, last_modified=int(st.st_mtime))
+    if respuesta is None:
+        desde, hasta, estado = 0, st.st_size - 1, 200
+        rango = _RANGO.match(peticion.headers.get("Range", ""))
+        # If-Range: «dame el tramo solo si sigue siendo el mismo fichero».
+        if rango and any(rango.groups()) and peticion.headers.get("If-Range", etag) == etag:
+            a, b = rango.groups()
+            if a:
+                desde, hasta = int(a), min(int(b), hasta) if b else hasta
+            else:  # bytes=-500: los últimos 500
+                desde = max(0, st.st_size - int(b))
+            if desde > hasta or desde >= st.st_size:
+                respuesta = HttpResponse(status=416)
+                respuesta["Content-Range"] = f"bytes */{st.st_size}"
+                return respuesta
+            estado = 206
+        fichero = open(ruta, "rb")
+        respuesta = FileResponse(
+            fichero if estado == 200 else _Tramo(fichero, desde, hasta - desde + 1),
+            content_type=tipo, status=estado,
+        )
+        respuesta.block_size = 64 * 1024
+        respuesta["Content-Length"] = hasta - desde + 1
+        if estado == 206:
+            respuesta["Content-Range"] = f"bytes {desde}-{hasta}/{st.st_size}"
+    respuesta["Accept-Ranges"] = "bytes"
+    respuesta["ETag"] = etag
+    respuesta["Last-Modified"] = http_date(st.st_mtime)
+    respuesta["Cache-Control"] = "private, no-cache"  # guárdalo, pero pregunta
     return respuesta
 
 
@@ -632,7 +795,11 @@ def ver(peticion, pk):
     """
     doc = get_object_or_404(Documento, pk=pk)
     Documento.objects.filter(pk=pk).update(abierto=timezone.now())
-    return render(peticion, "biblioteca/ver.html", {"doc": doc, "grande": True})
+    return render(peticion, "biblioteca/ver.html", {
+        "doc": doc, "existe": doc.existe, "grande": True})
+
+
+VERSION_VISTA = 3  # subirlo al cambiar vista_previa.py o vista_documento.html
 
 
 @acceso
@@ -649,6 +816,14 @@ def vista(peticion, pk):
         raise Http404("El fichero ya no está en la carpeta.")
     if not vista_previa.soportado(doc.extension):
         raise Http404("Sin vista previa para este formato.")
+    # Traducir un Word largo cuesta; si no ha cambiado (ni él ni el tema), 304.
+    st = ruta.stat()
+    tema = peticion.COOKIES.get("tema", "auto")
+    marca = f"{VERSION_VISTA}-{st.st_mtime_ns}-{st.st_size}-{tema}-{doc.fecha}-{doc.titulo}"
+    etag = f'"{hashlib.md5(marca.encode()).hexdigest()}"'
+    sin_cambios = get_conditional_response(peticion, etag=etag)
+    if sin_cambios is not None:
+        return sin_cambios
     try:
         contenido, error = vista_previa.generar(ruta, doc.extension), ""
     except vista_previa.SinVista as e:
@@ -658,12 +833,13 @@ def vista(peticion, pk):
         contenido, error = "", "No se pudo preparar la vista previa de este fichero."
     respuesta = render(peticion, "biblioteca/vista_documento.html", {
         "doc": doc, "contenido": contenido, "error": error,
-        "tema": peticion.COOKIES.get("tema", "auto"),
+        "tema": tema,
     })
     respuesta["Content-Security-Policy"] = (
         "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; "
         "base-uri 'none'; form-action 'none'"
     )
+    respuesta["ETag"] = etag
     respuesta["Cache-Control"] = "private, no-cache"  # el tema puede cambiar
     return respuesta
 
@@ -671,11 +847,19 @@ def vista(peticion, pk):
 @acceso
 def miniatura(peticion, pk):
     doc = get_object_or_404(Documento, pk=pk)
-    ruta = miniaturas.obtener(doc)
+    try:
+        ruta = miniaturas.obtener(doc, grande=peticion.GET.get("grande") == "1")
+    except miniaturas.Ocupado:
+        # Hay cola: se contesta ya, sin retener el hilo, y app.js la vuelve a pedir.
+        respuesta = HttpResponse(status=503)
+        respuesta["Retry-After"] = "1"
+        respuesta["Cache-Control"] = "no-store"
+        return respuesta
     if ruta is None:
-        return redirect("/estaticos/biblioteca/sin-miniatura.svg")
+        return redirect(static("biblioteca/sin-miniatura.svg"))
     respuesta = FileResponse(open(ruta, "rb"), content_type="image/jpeg")
-    respuesta["Cache-Control"] = "private, max-age=604800"
+    # La dirección lleva la huella del fichero (?v=…): si cambia, cambia ella.
+    respuesta["Cache-Control"] = "private, max-age=31536000, immutable"
     return respuesta
 
 
@@ -683,27 +867,29 @@ def miniatura(peticion, pk):
 @require_POST
 def subir(peticion):
     """Sube ficheros al buzón y los archiva en el momento."""
-    creados, fallidos = [], 0
+    creados, fallidos, repetidos = [], [], []
     entrada = Path(settings.ENTRADA_DIR)
     for subido in peticion.FILES.getlist("ficheros"):
-        destino = entrada / escaner._limpio(subido.name, "documento")
-        contador = 1
-        while destino.exists():
-            contador += 1
-            destino = destino.with_name(f"{destino.stem} ({contador}){destino.suffix}")
-        with open(destino, "wb") as salida:
-            for trozo in subido.chunks():  # a disco a trozos, sin cargarlo entero
-                salida.write(trozo)
+        if not subido.name.lower().endswith(settings.EXTENSIONES):
+            fallidos.append(f"{subido.name}: ese formato no se indexa")
+            continue
         try:
-            creados.append(escaner.archivar(destino))
+            destino = escaner.sin_pisar(entrada / escaner.nombre_limpio(subido.name))
+            with open(destino, "wb") as salida:
+                for trozo in subido.chunks():  # a disco a trozos, sin cargarlo entero
+                    salida.write(trozo)
+            doc = escaner.archivar(destino)
+            creados.append(doc.pk)
+            if Documento.objects.visibles().filter(hash=doc.hash).exclude(pk=doc.pk).exists():
+                repetidos.append(doc.titulo)
         except Exception as e:
-            fallidos += 1
-            log.exception("No se pudo archivar %s", destino)
+            fallidos.append(f"{subido.name}: no se pudo archivar")
+            log.exception("No se pudo archivar %s", subido.name)
             Registro.anota(f"Error al subir {subido.name}: {e}", nivel="error")
     if peticion.headers.get("X-Parcial"):
-        return JsonResponse(
-            {"ok": True, "creados": [d.pk for d in creados], "fallidos": fallidos}
-        )
+        return JsonResponse({
+            "ok": True, "creados": creados, "fallidos": fallidos, "repetidos": repetidos,
+        })
     return redirect(reverse("biblioteca:biblioteca"))
 
 
@@ -719,8 +905,12 @@ def organizar(peticion):
             # Sin usar de verdad: ni en documentos propios ni en los de sus hijas.
             # Una que solo agrupa no cuenta aquí; borrarla dejaría sueltas a las hijas.
             "etiquetas_sin_usar": sum(1 for e in arbol if not e.alcance),
-            "corresponsales": Corresponsal.objects.annotate(n=Count("documentos")),
-            "tipos": TipoDocumento.objects.annotate(n=Count("documentos")),
+            "catalogos": [
+                ("corresponsal", "Corresponsales",
+                 Corresponsal.objects.annotate(n=Count("documentos")), "Corresponsal nuevo"),
+                ("tipo", "Tipos de documento",
+                 TipoDocumento.objects.annotate(n=Count("documentos")), "Tipo nuevo"),
+            ],
             "campos": CampoPersonalizado.objects.all(),
             "guardadas": BusquedaGuardada.objects.all(),
             "tipos_campo": CampoPersonalizado.TIPOS,
@@ -746,39 +936,54 @@ def organizar_guardar(peticion):
     if Modelo is None:
         return HttpResponseBadRequest("Elemento desconocido")
 
-    if accion == "borrar" and pk.isdigit():
-        Modelo.objects.filter(pk=int(pk)).delete()
-        return redirect(reverse("biblioteca:organizar"))
+    vuelta = f"{reverse('biblioteca:organizar')}#{que}"
+    if pk and not es_entero(pk):
+        return HttpResponseBadRequest("Identificador no válido")
+    objeto = get_object_or_404(Modelo, pk=int(pk)) if pk else Modelo()
+    if accion == "borrar":
+        if objeto.pk:
+            with busqueda.aplazar(), transaction.atomic():
+                objeto.delete()
+        return redirect(vuelta)
 
-    campos = {"nombre": datos.get("nombre", "").strip()[:190]}
-    if que == "etiqueta":
-        padre = datos.get("padre", "")
-        campos.update(
-            color=datos.get("color", "#8a8f98")[:7],
-            padre_id=int(padre) if padre.isdigit() else None,
-            inbox=datos.get("inbox") in ("1", "on"),
-        )
-    elif que == "campo":
-        opciones = [o.strip() for o in datos.get("opciones", "").split(",") if o.strip()]
-        campos.update(tipo=datos.get("tipo", "texto"), opciones=opciones)
-    elif que == "guardada":
-        campos.update(
-            consulta=datos.get("consulta", "").lstrip("?")[:500],
-            icono=datos.get("icono", "🔎")[:8],
-        )
-
-    if not campos["nombre"]:
+    nombre = datos.get("nombre", "").strip()[:120]
+    if not nombre:
         return HttpResponseBadRequest("Hace falta un nombre")
+    objeto.nombre = nombre
+    iguales = Modelo.objects.filter(nombre=nombre)
+    if que == "etiqueta":
+        objeto.padre_id = _existente(Etiqueta, datos.get("padre", ""))
+        # Colgar una etiqueta de sí misma o de una hija suya cerraría un círculo
+        # y las dos desaparecerían del árbol.
+        nodo = Etiqueta.objects.filter(pk=objeto.padre_id).first()
+        while nodo is not None:
+            if nodo.pk == objeto.pk:
+                return HttpResponseBadRequest("Una etiqueta no puede colgar de sí misma")
+            nodo = nodo.padre
+        color = datos.get("color", "")
+        objeto.color = color if re.match(r"^#[0-9a-fA-F]{6}$", color) else "#8a8f98"
+        objeto.inbox = datos.get("inbox") in ("1", "on")
+        iguales = iguales.filter(padre_id=objeto.padre_id)
+    elif que == "campo":
+        tipo = datos.get("tipo", "")
+        objeto.tipo = tipo if tipo in dict(CampoPersonalizado.TIPOS) else CampoPersonalizado.TEXTO
+        objeto.opciones = [o.strip() for o in datos.get("opciones", "").split(",") if o.strip()]
+    elif que == "guardada":
+        objeto.consulta = datos.get("consulta", "").strip().lstrip("?")[:500]
+        objeto.icono = datos.get("icono", "").strip()[:8] or "🔎"
 
-    if pk.isdigit():
-        Modelo.objects.filter(pk=int(pk)).update(**campos)
-    else:
-        Modelo.objects.create(**campos)
-    return redirect(reverse("biblioteca:organizar"))
+    if iguales.exclude(pk=objeto.pk).exists():
+        return HttpResponseBadRequest(f"Ya hay otro elemento llamado «{nombre}»")
+    with busqueda.aplazar(), transaction.atomic():
+        objeto.save()
+    if peticion.headers.get("X-Parcial"):
+        return JsonResponse({"ok": True, "id": objeto.pk})
+    return redirect(vuelta)
 
 
 # --- Estado -------------------------------------------------------------------
 _escaneo = {"corriendo": False, "resumen": None}
+_cerrojo_escaneo = threading.Lock()
 
 
 def salud(peticion):
@@ -795,10 +1000,8 @@ def salud(peticion):
 def estado(peticion):
     import shutil
 
-    total = Documento.objects.filter(papelera=False).count()
-    bytes_totales = sum(
-        Documento.objects.filter(papelera=False).values_list("bytes", flat=True)
-    )
+    suma = Documento.objects.visibles().aggregate(n=Count("id"), b=Sum("bytes"))
+    total, bytes_totales = suma["n"], suma["b"] or 0
     uso = shutil.disk_usage(settings.BIBLIOTECA_DIR)
     return render(
         peticion,
@@ -819,7 +1022,7 @@ def estado(peticion):
                 "libre": uso.free,
                 "usado_pct": round((uso.total - uso.free) / uso.total * 100),
             },
-            "problemas": Documento.objects.exclude(estado=Documento.OK).count(),
+            "problemas": Documento.objects.visibles().exclude(estado=Documento.OK).count(),
             "memoria": _memoria(),
         },
     )
@@ -848,15 +1051,18 @@ def _memoria():
 @acceso
 @require_POST
 def escanear_ahora(peticion):
-    if _escaneo["corriendo"]:
-        return redirect(reverse("biblioteca:estado"))
+    # Se marca aquí y no dentro del hilo: la página de vuelta tiene que decir ya
+    # «Escaneando…», y dos pulsaciones seguidas no pueden lanzar dos escaneos.
+    with _cerrojo_escaneo:
+        if _escaneo["corriendo"]:
+            return redirect(reverse("biblioteca:estado"))
+        _escaneo["corriendo"] = True
 
     rehashear = peticion.POST.get("rehashear") == "1"
 
     def tarea():
-        from django.db import close_old_connections
+        from django.db import close_old_connections, connection
 
-        _escaneo["corriendo"] = True
         try:
             close_old_connections()
             resumen = escaner.escanear(rehashear=rehashear)
@@ -870,7 +1076,7 @@ def escanear_ahora(peticion):
             Registro.anota(f"Escaneo fallido: {e}", nivel="error")
         finally:
             _escaneo["corriendo"] = False
-            close_old_connections()
+            connection.close()
 
     threading.Thread(target=tarea, name="alejandria-escaneo", daemon=True).start()
     return redirect(reverse("biblioteca:estado"))
@@ -887,11 +1093,12 @@ def acceder(peticion):
         )
         if usuario is not None:
             login(peticion, usuario)
-            return redirect(peticion.GET.get("next") or reverse("biblioteca:biblioteca"))
+            return _volver(peticion, reverse("biblioteca:biblioteca"), "next")
         error = "Usuario o contraseña incorrectos."
     return render(peticion, "biblioteca/acceder.html", {"error": error})
 
 
+@require_POST
 def salir(peticion):
     logout(peticion)
     return redirect(reverse("biblioteca:acceder"))

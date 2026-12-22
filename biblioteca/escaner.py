@@ -10,6 +10,7 @@ import logging
 import mimetypes
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -112,14 +113,11 @@ def _mismo_fichero_movido(ruta_rel, digest, nombre, tamano):
     moverlo, y el escaneo creaba una ficha nueva vacía al lado de la buena.
     """
     if digest:
-        gemelo = (
-            Documento.objects.filter(hash=digest)
-            .exclude(ruta=ruta_rel)
-            .order_by("estado")
-            .first()
-        )
-        if gemelo is not None and not gemelo.ruta_absoluta.is_file():
-            return gemelo
+        # Se miran todos: con dos copias del mismo papel, la primera puede seguir
+        # en su sitio y ser la segunda la que se ha movido.
+        for gemelo in Documento.objects.filter(hash=digest).exclude(ruta=ruta_rel).order_by("estado"):
+            if not gemelo.ruta_absoluta.is_file():
+                return gemelo
 
     candidatos = [
         d for d in Documento.objects.filter(bytes=tamano).exclude(ruta=ruta_rel)
@@ -135,6 +133,8 @@ def alta(ruta_rel, con_hash=True, adivinar=True, carpetas_como_etiquetas=False):
     absoluta = Path(settings.BIBLIOTECA_DIR) / ruta_rel
     st = absoluta.stat()
     titulo, fecha, corresponsal = deducir(ruta_rel) if adivinar else (absoluta.stem, None, None)
+    # La huella, antes de abrir la transacción: leer 300 MB con la base
+    # bloqueada dejaría a la web esperando.
     digest = sha256(absoluta) if con_hash else ""
 
     gemelo = _mismo_fichero_movido(ruta_rel, digest, absoluta.name, st.st_size)
@@ -145,28 +145,27 @@ def alta(ruta_rel, con_hash=True, adivinar=True, carpetas_como_etiquetas=False):
         if digest and not gemelo.hash:
             gemelo.hash = digest      # se quedó sin huella; se repara de paso
         gemelo.save()
-        busqueda.indexar(gemelo)
         gemelo.reenganchado = True   # para que el resumen no lo cuente como nuevo
         return gemelo
 
     if carpetas_como_etiquetas:
         corresponsal = None  # la carpeta es una categoría, no un remitente
 
-    doc = Documento.objects.create(
-        titulo=titulo[:300],
-        ruta=ruta_rel,
-        hash=digest,
-        bytes=st.st_size,
-        mtime=st.st_mtime,
-        mime=mimetypes.guess_type(absoluta.name)[0] or "application/octet-stream",
-        fecha=fecha,
-        corresponsal=_corresponsal(corresponsal) if adivinar else None,
-    )
-    if carpetas_como_etiquetas:
-        etiqueta = etiquetas_de_ruta(ruta_rel)
-        if etiqueta is not None:
-            doc.etiquetas.add(etiqueta)
-    busqueda.indexar(doc)
+    with transaction.atomic(), busqueda.aplazar():
+        doc = Documento.objects.create(
+            titulo=titulo[:300],
+            ruta=ruta_rel,
+            hash=digest,
+            bytes=st.st_size,
+            mtime=st.st_mtime,
+            mime=mimetypes.guess_type(absoluta.name)[0] or "application/octet-stream",
+            fecha=fecha,
+            corresponsal=_corresponsal(corresponsal) if adivinar else None,
+        )
+        if carpetas_como_etiquetas:
+            etiqueta = etiquetas_de_ruta(ruta_rel)
+            if etiqueta is not None:
+                doc.etiquetas.add(etiqueta)
     return doc
 
 
@@ -177,42 +176,56 @@ def escanear(rehashear=False, adivinar=True, informar=None, carpetas_como_etique
     tamaño/fecha haya cambiado: recorrer 20.000 papeles cuesta segundos, no minutos.
     """
     resumen = {"nuevos": 0, "movidos": 0, "actualizados": 0, "ausentes": 0, "vistos": 0}
-    conocidos = dict(Documento.objects.values_list("ruta", "id"))
+    olvidar_carpetas()
+    # Todo lo que hace falta para comparar, en una consulta: antes se pedía cada
+    # ficha por separado, veinte mil consultas para veinte mil papeles.
+    conocidos = {
+        ruta: (pk, tamano, mtime, estado)
+        for pk, ruta, tamano, mtime, estado
+        in Documento.objects.values_list("pk", "ruta", "bytes", "mtime", "estado")
+    }
     vistos = set()
+    raiz = Path(settings.BIBLIOTECA_DIR)
 
     for ruta_rel in recorrer():
         resumen["vistos"] += 1
         if informar and resumen["vistos"] % 500 == 0:
             informar(f"  {resumen['vistos']} ficheros recorridos…")
-        doc_id = conocidos.get(ruta_rel)
-        if doc_id is None:
-            doc = alta(ruta_rel, adivinar=adivinar,
-                       carpetas_como_etiquetas=carpetas_como_etiquetas)
-            # Un fichero que solo ha cambiado de carpeta no es un documento nuevo:
-            # es el mismo de siempre, y decir «nuevo» asusta sin motivo.
-            if getattr(doc, "reenganchado", False):
-                resumen["movidos"] += 1
+        try:
+            sabido = conocidos.get(ruta_rel)
+            if sabido is None:
+                doc = alta(ruta_rel, adivinar=adivinar,
+                           carpetas_como_etiquetas=carpetas_como_etiquetas)
                 vistos.add(doc.pk)
-            else:
-                resumen["nuevos"] += 1
-            continue
-        vistos.add(doc_id)
-        doc = Documento.objects.get(pk=doc_id)
-        st = doc.ruta_absoluta.stat()
-        if rehashear or doc.bytes != st.st_size or doc.mtime != st.st_mtime:
-            doc.refrescar_desde_disco(rehashear=True)
-            doc.save()
-            busqueda.indexar(doc)
-            resumen["actualizados"] += 1
+                # Un fichero que solo ha cambiado de carpeta no es un documento nuevo:
+                # es el mismo de siempre, y decir «nuevo» asusta sin motivo.
+                resumen["movidos" if getattr(doc, "reenganchado", False) else "nuevos"] += 1
+                continue
+            pk, tamano, mtime, estado = sabido
+            vistos.add(pk)
+            st = os.stat(raiz / ruta_rel)
+            # El estado también cuenta: un fichero que se fue y ha vuelto tal cual
+            # se quedaba marcado como ausente para siempre.
+            if (rehashear or tamano != st.st_size or mtime != st.st_mtime
+                    or estado != Documento.OK):
+                doc = Documento.objects.get(pk=pk)
+                if doc.refrescar_desde_disco(rehashear=True) or rehashear:
+                    if rehashear:
+                        doc.hash = sha256(doc.ruta_absoluta)
+                    doc.save(update_fields=["bytes", "mtime", "estado", "mime", "hash", "modificado"])
+                    resumen["actualizados"] += 1
+        except (OSError, Documento.DoesNotExist) as e:
+            # Un fichero que desaparece a mitad, o que no se puede leer, no tira
+            # abajo el escaneo de los otros diez mil.
+            log.warning("No se pudo escanear %s: %s", ruta_rel, e)
 
-    perdidos = (
-        Documento.objects.exclude(pk__in=vistos).filter(estado=Documento.OK)
-    )
-    for doc in perdidos:
-        if not doc.ruta_absoluta.is_file():
-            doc.estado = Documento.AUSENTE
-            doc.save(update_fields=["estado"])
-            resumen["ausentes"] += 1
+    perdidos = [
+        pk for ruta, (pk, _, _, estado) in conocidos.items()
+        if pk not in vistos and estado == Documento.OK and not (raiz / ruta).is_file()
+    ]
+    for i in range(0, len(perdidos), 500):
+        resumen["ausentes"] += Documento.objects.filter(
+            pk__in=perdidos[i:i + 500]).update(estado=Documento.AUSENTE)
     return resumen
 
 
@@ -224,6 +237,12 @@ def _limpio(texto, por_defecto="Sin nombre"):
     return texto[:120] or por_defecto
 
 
+def nombre_limpio(nombre):
+    """Como _limpio, pero sin que el recorte a 120 se lleve la extensión."""
+    p = Path(nombre)
+    return f"{_limpio(p.stem, 'documento')}{p.suffix}"
+
+
 def destino_archivado(titulo, fecha, corresponsal, extension):
     patron = settings.PATRON_ARCHIVADO
     relativa = patron.format(
@@ -233,12 +252,16 @@ def destino_archivado(titulo, fecha, corresponsal, extension):
         titulo=_limpio(titulo),
         ext=extension,
     )
-    destino = Path(settings.BIBLIOTECA_DIR) / relativa
-    contador = 1
-    while destino.exists():
+    return sin_pisar(Path(settings.BIBLIOTECA_DIR) / relativa)
+
+
+def sin_pisar(destino: Path):
+    """La misma ruta si está libre; si no, «nombre (2).pdf», «nombre (3).pdf»…"""
+    libre, contador = destino, 1
+    while libre.exists():
         contador += 1
-        destino = destino.with_name(f"{destino.stem} ({contador}){destino.suffix}")
-    return destino
+        libre = destino.with_name(f"{destino.stem} ({contador}){destino.suffix}")
+    return libre
 
 
 def archivar(origen: Path, titulo=None, fecha=None, corresponsal=None, etiquetas=()):
@@ -259,21 +282,27 @@ def archivar(origen: Path, titulo=None, fecha=None, corresponsal=None, etiquetas
         import shutil
 
         shutil.move(str(origen), str(destino))
+    olvidar_carpetas()
     ruta_rel = destino.relative_to(settings.BIBLIOTECA_DIR).as_posix()
-    with transaction.atomic():
+    with busqueda.aplazar(), transaction.atomic():
         doc = alta(ruta_rel, adivinar=False)
+        # Todo lo que entra por el buzón o por el botón de subir queda en
+        # cuarentena hasta que alguien lo cataloga: es la lista de «Recién
+        # llegados».
+        doc.por_revisar = True
+        if getattr(doc, "reenganchado", False):
+            # Un documento que ya se conocía y cuyo fichero faltaba: ha vuelto.
+            # Su ficha se respeta entera, que alguien la rellenó.
+            doc.papelera = False
+            doc.save()
+            return doc
         doc.titulo = _limpio(titulo)[:300]
         doc.fecha = fecha
         doc.corresponsal = _corresponsal(corresponsal)
-        # Todo lo que entra por el buzón o por el botón de subir queda en
-        # cuarentena hasta que alguien lo cataloga: es la lista de «Recién
-        # llegados» de la barra lateral.
-        doc.por_revisar = True
         doc.save()
         etiquetas = list(etiquetas) or list(Etiqueta.objects.filter(inbox=True))
         if etiquetas:
             doc.etiquetas.set(etiquetas)
-        busqueda.indexar(doc)
     return doc
 
 
@@ -296,12 +325,19 @@ def procesar_entrada(memoria=None):
     memoria = memoria if memoria is not None else {}
     entrada = Path(settings.ENTRADA_DIR)
     creados = []
-    for hijo in sorted(entrada.rglob("*")):
-        if not hijo.is_file() or hijo.name.startswith("."):
-            continue
-        if not hijo.name.lower().endswith(settings.EXTENSIONES):
-            continue
-        if not _estable(hijo, memoria):
+    # Con os.walk se podan las carpetas ocultas y las del NAS (.@__thumb, @eaDir):
+    # QTS deja ahí miniaturas .jpg que acababan archivadas como documentos.
+    candidatos = []
+    for carpeta, subcarpetas, ficheros in os.walk(entrada):
+        subcarpetas[:] = sorted(s for s in subcarpetas if not _saltar(s))
+        candidatos += [
+            Path(carpeta, f) for f in sorted(ficheros)
+            if not f.startswith(".") and f.lower().endswith(settings.EXTENSIONES)
+        ]
+    for olvidado in set(memoria) - set(candidatos):
+        del memoria[olvidado]
+    for hijo in candidatos:
+        if memoria.get(hijo) == "fallido" or not _estable(hijo, memoria):
             continue
         try:
             doc = archivar(hijo)
@@ -311,6 +347,9 @@ def procesar_entrada(memoria=None):
         except Exception as e:  # un fichero roto no puede parar el vigilante
             log.exception("Error archivando %s", hijo)
             Registro.anota(f"Error archivando {hijo.name}: {e}", nivel="error")
+            # No se insiste cada treinta segundos, llenando el registro de lo
+            # mismo: se vuelve a probar si se quita y se pone, o al reiniciar.
+            memoria[hijo] = "fallido"
     return creados
 
 
@@ -350,19 +389,14 @@ def mover(doc, carpeta_rel):
     destino = carpeta / origen.name
     if destino == origen:
         return doc.ruta
-
     # Si ya hay uno con ese nombre en el destino, se numera en vez de pisarlo.
-    contador = 1
-    while destino.exists():
-        contador += 1
-        destino = carpeta / f"{origen.stem} ({contador}){origen.suffix}"
-
-    origen.replace(destino) if origen.parent == destino.parent else _mueve(origen, destino)
+    destino = sin_pisar(destino)
+    _mueve(origen, destino)
+    olvidar_carpetas()
     base = Path(settings.BIBLIOTECA_DIR).resolve()
     doc.ruta = str(destino.resolve().relative_to(base))
     doc.refrescar_desde_disco(rehashear=False)
-    doc.save(update_fields=["ruta", "bytes", "mtime", "estado", "mime"])
-    busqueda.indexar(doc)   # la ruta entra en el índice: hay que reindexar
+    doc.save(update_fields=["ruta", "bytes", "mtime", "estado", "mime"])  # la señal reindexa
 
     # La carpeta de origen se queda vacía muy a menudo al vaciar el buzón.
     try:
@@ -379,12 +413,27 @@ def _mueve(origen: Path, destino: Path):
     shutil.move(str(origen), str(destino))
 
 
+_carpetas = {"cuando": 0.0, "lista": []}
+CARPETAS_SEGUNDOS = 60
+
+
+def olvidar_carpetas():
+    """Lo llama quien crea, mueve o borra carpetas: la siguiente mira el disco."""
+    _carpetas["cuando"] = 0.0
+
+
 def carpetas():
-    """Todas las carpetas de la biblioteca, en relativo y ordenadas."""
-    base = Path(settings.BIBLIOTECA_DIR)
-    salida = set()
+    """Todas las carpetas de la biblioteca, en relativo y ordenadas.
+
+    Se recuerda un minuto. Recorrer el disco entero en cada clic —y se hacía dos
+    veces por página— es lo más caro que se le puede pedir a un NAS.
+    """
+    if _carpetas["cuando"] and time.monotonic() - _carpetas["cuando"] < CARPETAS_SEGUNDOS:
+        return _carpetas["lista"]
+    base = str(settings.BIBLIOTECA_DIR)
+    salida = []
     for raiz, subcarpetas, _ in os.walk(base):
-        subcarpetas[:] = [s for s in subcarpetas if not s.startswith((".", "@"))]
-        for s in subcarpetas:
-            salida.add(str(Path(raiz, s).relative_to(base)))
-    return sorted(salida, key=str.lower)
+        subcarpetas[:] = [s for s in subcarpetas if not _saltar(s) and not s.startswith("@")]
+        salida += [os.path.relpath(os.path.join(raiz, s), base) for s in subcarpetas]
+    _carpetas.update(lista=sorted(salida, key=str.lower), cuando=time.monotonic())
+    return _carpetas["lista"]
