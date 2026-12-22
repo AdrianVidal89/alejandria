@@ -1,0 +1,20 @@
+{% load biblioteca_extras %}{% if presentacion == 'rejilla' %}<article class="tarjeta {% if actual and d.pk == actual.pk %}activa{% endif %}" data-id="{{ d.pk }}" tabindex="0">
+  <label class="marca-seleccion"><input type="checkbox" class="chk" value="{{ d.pk }}" aria-label="Seleccionar"></label>
+  <div class="lamina"><img loading="lazy" decoding="async" src="{% url 'biblioteca:miniatura' d.pk %}?v={{ d.version_miniatura }}" alt=""></div>
+  <span class="formato f-{{ d.familia }}">{{ d.formato_corto }}</span>
+  <h4>{% if d.favorito %}<span class="estrella" title="Favorito">{% icono 'estrella' 13 %}</span>{% endif %}{{ d.titulo }}</h4>
+  <p class="meta">{% if d.ausente %}<span class="falta">falta el fichero</span>{% else %}{{ d.corresponsal|default:"Sin corresponsal" }} · {{ d.fecha|date:"j b Y"|default:"sin fecha" }}{% endif %}</p>
+  <p class="etiquetas">{% for e in d.etiquetas.all %}<span class="etq" style="--c:{{ e.color }}">{{ e.nombre }}</span>{% endfor %}</p>
+</article>{% else %}<tr class="{% if actual and d.pk == actual.pk %}activa{% endif %} {% if d.ausente %}rota{% endif %}" data-id="{{ d.pk }}" tabindex="0">
+  <td class="col-chk"><input type="checkbox" class="chk" value="{{ d.pk }}" aria-label="Seleccionar"></td>
+  <td class="col-icono"><span class="formato f-{{ d.familia }}" title="{{ d.extension|upper }}">{{ d.formato_corto }}</span></td>
+  <td class="col-titulo">
+    <span class="titulo" title="{{ d.titulo }}">{% if d.favorito %}<span class="estrella" title="Favorito">{% icono 'estrella' 13 %}</span>{% endif %}{{ d.titulo }}</span>
+    <span class="ruta">{% if d.ausente %}<span class="falta">falta el fichero</span> · {% endif %}{{ d.carpeta|default:"raíz de la biblioteca" }}</span>
+  </td>
+  <td class="col-corr">{{ d.corresponsal|default:"" }}</td>
+  <td class="col-tipo">{{ d.tipo|default:"" }}</td>
+  <td class="col-etq">{% for e in d.etiquetas.all %}<span class="etq" style="--c:{{ e.color }}">{{ e.nombre }}</span>{% endfor %}</td>
+  <td class="col-fecha">{{ d.fecha|date:"j b Y"|default:"—" }}</td>
+  <td class="col-tam">{{ d.tamano_legible }}</td>
+</tr>{% endif %}

@@ -1,6 +1,7 @@
 import json
 
 from django import template
+from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
 from ..vistas_filtros import alternar, consulta_actual, enteros
@@ -50,7 +51,7 @@ def resumen_nombres(nombres, vacio=""):
 
 @registrar.filter
 def sangria(nivel):
-    return 12 + int(nivel) * 14
+    return 10 + int(nivel) * 15
 
 
 @registrar.filter
@@ -71,3 +72,28 @@ def porcentaje(parte, total):
         return round(float(parte) / float(total) * 100)
     except (TypeError, ValueError, ZeroDivisionError):
         return 0
+
+
+@registrar.simple_tag
+def icono(nombre, tamano=16):
+    """Un icono del juego propio (partes/iconos.html). Toma el color del texto."""
+    return format_html(
+        '<svg class="ico" width="{0}" height="{0}" aria-hidden="true"><use href="#i-{1}"/></svg>',
+        tamano, nombre)
+
+
+@registrar.simple_tag(takes_context=True)
+def campos_ocultos(context, *quitar):
+    """Los filtros de ahora, como campos ocultos: buscar no los suelta."""
+    fuera = {"doc", "pagina", "parcial", *quitar}
+    pares = [(k, v) for k, valores in context["request"].GET.lists() if k not in fuera for v in valores]
+    return format_html_join("", '<input type="hidden" name="{}" value="{}">', pares)
+
+
+@registrar.filter
+def miles(n):
+    """12000 → 12.000"""
+    try:
+        return f"{int(n):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return n

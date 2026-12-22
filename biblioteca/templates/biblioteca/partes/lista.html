@@ -1,104 +1,53 @@
 {% load biblioteca_extras %}
 <div class="cabecera-lista">
-  <div class="migas">
-    <h2>{% if navegacion == 'clasico' %}{{ carpeta_nombre|default:"Biblioteca" }}{% else %}Resultados{% endif %}</h2>
-    <span class="contador-resultados">{{ pagina.paginator.count }} documento{{ pagina.paginator.count|pluralize:"s" }}</span>
-    {% if filtros.q %}<span class="chip busqueda">“{{ filtros.q }}” <a href="?{% consulta q=None %}" title="Quitar la búsqueda">×</a></span>{% endif %}
+  <div class="resumen-lista">
+    <h2>{% if navegacion == 'clasico' %}{{ carpeta_nombre|default:"Biblioteca" }}{% elif filtros.q %}«{{ filtros.q }}»{% elif filtros.vista == 'por_revisar' %}Recién llegados{% elif filtros.vista == 'papelera' %}Papelera{% elif filtros.vista == 'favoritos' %}Favoritos{% elif filtros.vista == 'duplicados' %}Duplicados{% elif filtros.hay_filtros %}Resultados{% else %}Biblioteca{% endif %}</h2>
+    <span class="cuantos" title="{{ duracion_ms }} ms">{{ pagina.paginator.count|miles }} documento{{ pagina.paginator.count|pluralize }}{% if navegacion == 'clasico' and carpeta_total != pagina.paginator.count and not filtros.q %} · {{ carpeta_total|miles }} en la rama{% endif %}</span>
   </div>
   <div class="controles">
-    <label class="selector-orden">
-      <span>Ordenar por:</span>
-      <select onchange="location.search='{% consulta orden='ORDEN' %}'.replace('ORDEN', this.value)">
-        {% for clave, datos in ordenes.items %}
-          <option value="{{ clave }}" {% if filtros.orden == clave %}selected{% endif %}>{{ datos.1 }}</option>
-        {% endfor %}
-      </select>
-    </label>
+    <select id="orden" aria-label="Ordenar por">
+      {% if filtros.q %}<option value="relevancia" {% if filtros.orden == 'relevancia' %}selected{% endif %}>Lo que mejor casa</option>{% endif %}
+      {% for clave, datos in ordenes.items %}
+        <option value="{{ clave }}" {% if filtros.orden == clave %}selected{% endif %}>{{ datos.1 }}</option>
+      {% endfor %}
+    </select>
     <div class="segmentado" role="group" aria-label="Presentación">
-      <a class="{% if presentacion == 'lista' %}activo{% endif %}" href="?{% consulta modo='lista' %}" title="Lista">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></a>
-      <a class="{% if presentacion == 'rejilla' %}activo{% endif %}" href="?{% consulta modo='rejilla' %}" title="Miniaturas">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg></a>
+      <a class="{% if presentacion == 'lista' %}activo{% endif %}" href="?{% consulta modo='lista' %}" title="Lista" aria-label="Lista">{% icono 'lista' 17 %}</a>
+      <a class="{% if presentacion == 'rejilla' %}activo{% endif %}" href="?{% consulta modo='rejilla' %}" title="Miniaturas" aria-label="Miniaturas">{% icono 'rejilla' 17 %}</a>
     </div>
   </div>
 </div>
 
 {% if filtros.vista == 'por_revisar' and pagina.paginator.count %}
-  <p class="consejo">Estos {{ pagina.paginator.count }} acaban de entrar y nadie los ha catalogado.
-     Ponles etiqueta, corresponsal o tipo en la ficha de la derecha y se irán saliendo solos de aquí.</p>
-{% elif filtros.vista == 'por_revisar' %}
-  <p class="consejo">Nada pendiente: todo lo que has subido está catalogado.</p>
+  <p class="consejo">{% icono 'buzon' 18 %}<span>Ponles etiqueta, corresponsal o tipo y se irán saliendo solos de aquí.</span></p>
+{% elif filtros.vista == 'duplicados' and pagina.paginator.count %}
+  <p class="consejo">{% icono 'copias' 18 %}<span>Ficheros idénticos que están más de una vez. En la ficha de cada uno se dice dónde está el otro.</span></p>
 {% endif %}
-
-{% if not pagina.paginator.count and filtros.modo_etiquetas == 'y' and filtros.etiquetas_sel|length > 1 %}
-  <p class="consejo">Ningún documento tiene a la vez todas las etiquetas elegidas.
-     <a class="boton pequeno" href="?{% consulta modo_etiquetas=None %}">Buscar cualquiera de ellas</a></p>
-{% endif %}
-
-<div class="acciones-seleccion" id="acciones-seleccion" hidden>
-  <form method="post" action="{% url 'biblioteca:acciones' %}" id="form-acciones">
-    {% csrf_token %}
-    <input type="hidden" name="volver" value="{{ request.get_full_path }}">
-    <span id="contador-seleccion">0 seleccionados</span>
-    <select name="etiqueta">
-      <option value="">— etiqueta —</option>
-      {% for e in arbol %}<option value="{{ e.pk }}">{{ e.ruta_nombre }}</option>{% endfor %}
-    </select>
-    <button class="boton" name="accion" value="etiquetar">Etiquetar</button>
-    <button class="boton" name="accion" value="desetiquetar">Quitar</button>
-    <select name="corresponsal">
-      <option value="">— corresponsal —</option>
-      {% for c in corresponsales %}<option value="{{ c.pk }}">{{ c.nombre }}</option>{% endfor %}
-    </select>
-    <button class="boton" name="accion" value="corresponsal">Asignar</button>
-    <input type="text" name="carpeta" list="carpetas-lista" placeholder="carpeta destino"
-           autocomplete="off" size="16">
-    <datalist id="carpetas-lista">
-      {% for c in carpetas %}<option value="{{ c }}">{% endfor %}
-    </datalist>
-    <button class="boton" name="accion" value="mover"
-            title="Lleva los ficheros a esa carpeta de la biblioteca">Mover</button>
-    <button class="boton" type="button" id="boton-descargar-varios" data-url="{% url 'biblioteca:descargar_varios' %}"
-            title="Un zip con los documentos seleccionados">⬇ Descargar</button>
-    {% if filtros.vista == 'papelera' %}
-      <button class="boton" name="accion" value="restaurar">Restaurar</button>
-      <button class="boton peligro" name="accion" value="borrar_definitivo"
-              onclick="return confirm('Quita la ficha de Alejandria. El fichero del disco NO se toca. ¿Seguir?')">Quitar ficha</button>
-    {% else %}
-      {% if filtros.vista == 'por_revisar' %}
-        <button class="boton" name="accion" value="revisado">Marcar catalogados</button>
-      {% endif %}
-      <button class="boton" name="accion" value="papelera">A la papelera</button>
-    {% endif %}
-  </form>
-</div>
 
 {% if navegacion == 'clasico' %}{% include "biblioteca/partes/subcarpetas.html" %}{% endif %}
 
-{% if presentacion == 'rejilla' %}
+{% if not pagina.paginator.count %}
+  <div class="vacio-lista">
+    {% if filtros.vista == 'por_revisar' %}{% icono 'hecho' 36 %}<p><strong>Todo catalogado</strong></p><p>No queda nada pendiente.</p>
+    {% elif filtros.modo_etiquetas == 'y' and filtros.etiquetas_sel|length > 1 %}{% icono 'etiqueta' 36 %}
+      <p><strong>Ningún documento tiene todas esas etiquetas a la vez</strong></p>
+      <a class="boton" href="?{% consulta modo_etiquetas=None %}">Buscar cualquiera de ellas</a>
+    {% elif navegacion == 'clasico' and not filtros.q %}{% icono 'abierta' 36 %}
+      <p>{% if subcarpetas %}Aquí no hay documentos sueltos: están en las carpetas de arriba.{% else %}Esta carpeta está vacía.{% endif %}</p>
+    {% elif filtros.hay_filtros %}{% icono 'lupa' 36 %}<p><strong>Nada con estos filtros</strong></p>
+      <a class="boton" href="{% url 'biblioteca:biblioteca' %}">Ver toda la biblioteca</a>
+    {% else %}{% icono 'biblioteca' 36 %}<p><strong>La biblioteca está vacía</strong></p>
+      <p>Sube algún documento o <a href="{% url 'biblioteca:estado' %}">escanea la carpeta</a>.</p>{% endif %}
+  </div>
+{% elif presentacion == 'rejilla' %}
 <div class="rejilla" id="documentos">
-  {% for d in pagina %}
-  <article class="tarjeta {% if actual and d.pk == actual.pk %}activa{% endif %}" data-id="{{ d.pk }}" tabindex="0">
-    <label class="marca-seleccion"><input type="checkbox" class="chk" value="{{ d.pk }}"></label>
-    <div class="lamina">
-      <img loading="lazy" src="{% url 'biblioteca:miniatura' d.pk %}" alt="">
-      {% if not d.existe %}<span class="aviso-fichero">⚠</span>{% endif %}
-    </div>
-    <span class="formato f-{{ d.familia }}">{{ d.formato_corto }}</span>
-    <h4>{{ d.titulo }}</h4>
-    <p class="meta">{{ d.corresponsal|default:"—" }} · {{ d.fecha|date:"d/m/Y"|default:"sin fecha" }}</p>
-    <p class="etiquetas">{% for e in d.etiquetas.all %}<span class="etq" style="--c:{{ e.color }}">{{ e.nombre }}</span>{% endfor %}</p>
-  </article>
-  {% empty %}
-  <p class="nada grande">{% if navegacion == 'clasico' %}Esta carpeta no tiene documentos sueltos{% if subcarpetas %}: lo que hay está en las carpetas de arriba{% endif %}.{% else %}Nada por aquí. Prueba a cambiar los filtros o a escanear la biblioteca.{% endif %}</p>
-  {% endfor %}
+  {% for d in pagina %}{% include "biblioteca/partes/fila.html" %}{% endfor %}
 </div>
 {% else %}
 <table class="tabla" id="documentos">
-  {% if pagina.paginator.count %}
   <thead>
     <tr>
-      <th class="col-chk"><input type="checkbox" id="chk-todos"></th>
+      <th class="col-chk"><input type="checkbox" id="chk-todos" aria-label="Seleccionar todos"></th>
       <th class="col-icono"></th>
       <th class="col-titulo">Título</th>
       <th class="col-corr">Corresponsal</th>
@@ -108,37 +57,16 @@
       <th class="col-tam">Tamaño</th>
     </tr>
   </thead>
-  {% endif %}
   <tbody>
-  {% for d in pagina %}
-    <tr class="{% if actual and d.pk == actual.pk %}activa{% endif %} {% if not d.existe %}rota{% endif %}"
-        data-id="{{ d.pk }}" tabindex="0">
-      <td class="col-chk"><input type="checkbox" class="chk" value="{{ d.pk }}"></td>
-      <td class="col-icono"><span class="formato f-{{ d.familia }}" title="{{ d.extension|upper }}">{{ d.formato_corto }}</span></td>
-      <td class="col-titulo">
-        <span class="titulo">{{ d.titulo }}</span>
-        {% if d.favorito %}<span class="estrella" title="Favorito">★</span>{% endif %}
-        <span class="ruta">{{ d.carpeta }}</span>
-      </td>
-      <td class="col-corr">{% if d.corresponsal %}<span class="caja-corr">{{ d.corresponsal }}</span>{% endif %}</td>
-      <td class="col-tipo">{{ d.tipo|default:"" }}</td>
-      <td class="col-etq">
-        {% for e in d.etiquetas.all %}<span class="etq" style="--c:{{ e.color }}">{{ e.nombre }}</span>{% endfor %}
-      </td>
-      <td class="col-fecha">{{ d.fecha|date:"d/m/Y"|default:"—" }}</td>
-      <td class="col-tam">{{ d.tamano_legible }}</td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="8"><p class="nada grande">{% if navegacion == 'clasico' %}Esta carpeta no tiene documentos sueltos{% if subcarpetas %}: lo que hay está en las carpetas de arriba{% endif %}.{% else %}Nada por aquí. Cambia los filtros o escanea la biblioteca desde <a href="{% url 'biblioteca:estado' %}">Estado</a>.{% endif %}</p></td></tr>
-  {% endfor %}
+  {% for d in pagina %}{% include "biblioteca/partes/fila.html" %}{% endfor %}
   </tbody>
 </table>
 {% endif %}
 
 {% if pagina.paginator.num_pages > 1 %}
-<nav class="paginacion">
-  {% if pagina.has_previous %}<a class="boton" href="?{% consulta %}&pagina={{ pagina.previous_page_number }}">‹ Anterior</a>{% endif %}
-  <span>Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
-  {% if pagina.has_next %}<a class="boton" href="?{% consulta %}&pagina={{ pagina.next_page_number }}">Siguiente ›</a>{% endif %}
+<nav class="paginacion" aria-label="Páginas">
+  {% if pagina.has_previous %}<a class="boton" rel="prev" href="?{% consulta %}&amp;pagina={{ pagina.previous_page_number }}">{% icono 'volver' 14 %} Anterior</a>{% endif %}
+  <span>{{ pagina.start_index|miles }}–{{ pagina.end_index|miles }} de {{ pagina.paginator.count|miles }}</span>
+  {% if pagina.has_next %}<a class="boton" rel="next" href="?{% consulta %}&amp;pagina={{ pagina.next_page_number }}">Siguiente {% icono 'sigue' 14 %}</a>{% endif %}
 </nav>
 {% endif %}

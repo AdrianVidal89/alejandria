@@ -12,6 +12,6 @@ class Command(BaseCommand):
     def handle(self, *args, **opciones):
         with connection.cursor() as c:
             c.execute(busqueda.CREAR_TABLA)
-        documentos = Documento.objects.con_relaciones().prefetch_related("valores__campo")
+        documentos = Documento.objects.para_indexar()
         busqueda.reconstruir(documentos.iterator(chunk_size=200))
         self.stdout.write(self.style.SUCCESS(f"Índice reconstruido: {documentos.count()} documentos."))

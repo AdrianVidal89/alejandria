@@ -1,4 +1,4 @@
-{% load static %}<!doctype html>
+{% load static biblioteca_extras %}<!doctype html>
 <html lang="es" data-tema="{{ request.COOKIES.tema|default:'auto' }}">
 <head>
   <meta charset="utf-8">
@@ -21,47 +21,50 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#f4f5f6" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#111315" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#eef2f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1416" media="(prefers-color-scheme: dark)">
 
   <link rel="stylesheet" href="{% static 'biblioteca/app.css' %}">
+  {% block cabeza %}{% endblock %}
 </head>
 <body class="{% block cuerpo %}{% endblock %}">
+{% include "biblioteca/partes/iconos.html" %}
 <header class="cabecera">
-  <a class="marca" href="{% url 'biblioteca:biblioteca' %}">
-    <img src="{% static 'biblioteca/icono.svg' %}" width="38" height="38" alt="">
-    <span class="nombre-marca"><strong>Alejandria</strong><small>Gestor documental</small></span>
+  <a class="marca" href="{% url 'biblioteca:biblioteca' %}" title="Toda la biblioteca">
+    <img src="{% static 'biblioteca/icono.svg' %}" width="32" height="32" alt="">
+    <strong>Alejandria</strong>
   </a>
 
-  <form class="buscador" method="get" action="{% url 'biblioteca:biblioteca' %}">
-    <svg class="lupa" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input type="search" name="q" id="q" placeholder="Buscar por título, etiqueta, corresponsal, carpeta…"
-           value="{{ filtros.q|default:'' }}" autocomplete="off" spellcheck="false">
-    {% if filtros.vista %}<input type="hidden" name="vista" value="{{ filtros.vista }}">{% endif %}
-    <kbd>/</kbd>
+  <form class="buscador" method="get" action="{% url 'biblioteca:biblioteca' %}" role="search">
+    {% icono 'lupa' 17 %}
+    <input type="search" name="q" id="q" placeholder="Buscar en la biblioteca…" aria-label="Buscar"
+           value="{{ filtros.q|default:'' }}" autocomplete="off" spellcheck="false" enterkeyhint="search">
+    {% if filtros %}{% campos_ocultos 'q' %}{% endif %}
+    <button type="button" class="abre-paleta" id="boton-paleta" title="Ir a cualquier sitio (Ctrl+K)"><kbd>Ctrl K</kbd></button>
   </form>
 
   {% comment %}
-  El interruptor de navegación: «clásico» recorre las carpetas del disco como
-  el Finder o DevonThink, «alejandria» filtra por etiquetas, corresponsal y
-  tipo. Va en la cabecera porque tiene que verse y poder cambiarse desde los
-  dos modos.
+  El interruptor de navegación: «carpetas» recorre las del disco como el Finder
+  o DevonThink, «filtros» busca por etiquetas, corresponsal y tipo. Va en la
+  cabecera porque tiene que verse y poder cambiarse desde los dos modos.
   {% endcomment %}
   {% block interruptor_nav %}{% endblock %}
 
   <nav class="menu">
-    <button type="button" class="boton principal" id="boton-subir">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-      <span>Subir</span>
-    </button>
+    <a class="{% block nav_biblioteca %}{% endblock %} solo-movil" href="{% url 'biblioteca:biblioteca' %}">
+      {% icono 'biblioteca' 18 %}<span>Biblioteca</span></a>
     <a class="{% block nav_organizar %}{% endblock %}" href="{% url 'biblioteca:organizar' %}" title="Etiquetas, corresponsales, tipos y campos">
-      <i aria-hidden="true">🏷️</i><span>Organizar</span></a>
+      {% icono 'ajustes' 18 %}<span>Organizar</span></a>
     <a class="{% block nav_estado %}{% endblock %}" href="{% url 'biblioteca:estado' %}" title="Escaneo, buzón y registro">
-      <i aria-hidden="true">📊</i><span>Estado</span></a>
-    <button type="button" class="boton suave icono" id="boton-tema" title="Tema claro / oscuro" aria-label="Cambiar tema">
-      <svg class="luna" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-      <svg class="sol" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      {% icono 'estado' 18 %}<span>Estado</span></a>
+    <button type="button" class="boton icono suave" id="boton-tema" title="Tema claro / oscuro" aria-label="Cambiar tema">
+      <span class="luna">{% icono 'luna' 18 %}</span><span class="sol">{% icono 'sol' 18 %}</span><span class="solo-movil">Tema</span>
     </button>
+    {% if user.is_authenticated %}
+    <form method="post" action="{% url 'biblioteca:salir' %}" class="salir">{% csrf_token %}
+      <button class="boton icono suave" title="Salir" aria-label="Salir">{% icono 'salir' 18 %}</button></form>
+    {% endif %}
+    <button type="button" class="boton principal" id="boton-subir">{% icono 'mas' 17 %}<span>Subir</span></button>
   </nav>
 </header>
 
@@ -75,15 +78,14 @@ Mientras está cerrada no intercepta absolutamente nada.
 <dialog id="dialogo-subida" class="modal">
   <div class="cabecera-modal">
     <h2>Subir documentos</h2>
-    <button type="button" class="boton icono" id="boton-cerrar-subida" aria-label="Cerrar">×</button>
+    <button type="button" class="boton icono suave" id="boton-cerrar-subida" aria-label="Cerrar">{% icono 'aspa' %}</button>
   </div>
 
   <div class="zona-soltar" id="zona-soltar">
-    <p class="simbolo"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4"/></svg></p>
-    <p><strong>Arrastra aquí los documentos</strong></p>
-    <p class="nada">— o —</p>
-    <button type="button" class="boton" id="boton-buscar-fichero">Buscar archivo…</button>
-    <p class="nada">Puedes soltar o elegir varios a la vez.</p>
+    <p class="simbolo">{% icono 'subir' 30 %}</p>
+    <p><strong>Suelta aquí los documentos</strong></p>
+    <p class="nada">o en cualquier parte de la ventana, varios a la vez</p>
+    <button type="button" class="boton" id="boton-buscar-fichero">Buscar en el equipo…</button>
   </div>
 
   <ul class="lista-subida" id="lista-subida"></ul>
@@ -100,6 +102,33 @@ Mientras está cerrada no intercepta absolutamente nada.
   {% csrf_token %}
   <input type="file" name="ficheros" id="ficheros" multiple>
 </form>
+
+{% comment %}La paleta: escribir dos letras y saltar a donde sea.{% endcomment %}
+<dialog id="paleta" class="modal paleta" aria-label="Ir a…">
+  <div class="paleta-entrada">{% icono 'lupa' 18 %}
+    <input type="text" id="paleta-q" placeholder="Documento, etiqueta, carpeta o acción…" autocomplete="off" spellcheck="false">
+    <kbd>Esc</kbd></div>
+  <div id="paleta-lista" class="paleta-lista" data-url="{% url 'biblioteca:rapido' %}"></div>
+  <p class="paleta-pie"><span><kbd>↑</kbd> <kbd>↓</kbd> elegir</span><span><kbd>Intro</kbd> ir</span></p>
+</dialog>
+
+<dialog id="atajos" class="modal">
+  <div class="cabecera-modal"><h2>Atajos de teclado</h2>
+    <button type="button" class="boton icono suave" data-cierra aria-label="Cerrar">{% icono 'aspa' %}</button></div>
+  <dl class="lista-atajos">
+    <dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Ir a un documento, etiqueta, carpeta o acción</dd>
+    <dt><kbd>/</kbd></dt><dd>Buscar</dd>
+    <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Documento siguiente y anterior (también las flechas)</dd>
+    <dt><kbd>Intro</kbd></dt><dd>Abrirlo a pantalla completa</dd>
+    <dt><kbd>X</kbd></dt><dd>Seleccionarlo</dd>
+    <dt><kbd>F</kbd></dt><dd>Marcarlo como favorito</dd>
+    <dt><kbd>Supr</kbd></dt><dd>A la papelera (con «Deshacer»)</dd>
+    <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Guardar la ficha</dd>
+    <dt><kbd>?</kbd></dt><dd>Esta ayuda</dd>
+  </dl>
+</dialog>
+
+<div id="avisos" class="avisos-flotantes" role="status" aria-live="polite"></div>
 
 <script src="{% static 'biblioteca/visor.js' %}" defer></script>
 <script src="{% static 'biblioteca/app.js' %}" defer></script>

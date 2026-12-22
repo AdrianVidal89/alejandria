@@ -1,0 +1,52 @@
+{% load biblioteca_extras %}
+{% comment %}
+La barra de la selección. Va fuera de la lista: ofrece todas las etiquetas y
+corresponsales (antes, solo los que ya salían en los resultados, y no había
+forma de poner en bloque una etiqueta nueva) y no se repinta con cada filtro.
+Elegir en un desplegable lo aplica en el acto.
+{% endcomment %}
+<form class="barra-seleccion" id="barra-seleccion" method="post" action="{% url 'biblioteca:acciones' %}"
+      data-zip="{% url 'biblioteca:descargar_varios' %}" hidden>
+  {% csrf_token %}
+  <button type="button" class="boton icono suave" id="soltar-seleccion" title="Soltar la selección" aria-label="Soltar la selección">{% icono 'aspa' %}</button>
+  <strong id="contador-seleccion"></strong>
+  <span class="grupo">
+    <select data-accion="etiquetar" data-clave="etiqueta" aria-label="Poner etiqueta">
+      <option value="">Etiquetar…</option>
+      {% for e in etiquetas_todas %}<option value="{{ e.pk }}">{{ e.ruta_nombre }}</option>{% endfor %}
+    </select>
+    <select data-accion="desetiquetar" data-clave="etiqueta" aria-label="Quitar etiqueta">
+      <option value="">Quitar etiqueta…</option>
+      {% for e in etiquetas_todas %}<option value="{{ e.pk }}">{{ e.ruta_nombre }}</option>{% endfor %}
+    </select>
+    <select data-accion="corresponsal" data-clave="corresponsal" aria-label="Asignar corresponsal">
+      <option value="">Corresponsal…</option><option value="0">— ninguno —</option>
+      {% for c in corresponsales_todos %}<option value="{{ c.pk }}">{{ c.nombre }}</option>{% endfor %}
+    </select>
+    <select data-accion="tipo" data-clave="tipo" aria-label="Asignar tipo">
+      <option value="">Tipo…</option><option value="0">— ninguno —</option>
+      {% for t in tipos_todos %}<option value="{{ t.pk }}">{{ t.nombre }}</option>{% endfor %}
+    </select>
+  </span>
+  <span class="grupo">
+    <button type="button" class="boton icono suave" data-accion="mover" title="Mover a otra carpeta" aria-label="Mover">{% icono 'mover' 18 %}</button>
+    <button type="button" class="boton icono suave" data-accion="favorito" title="Marcar como favoritos" aria-label="Favoritos">{% icono 'estrella' 18 %}</button>
+    <button type="button" class="boton icono suave" data-accion="zip" title="Descargar en un zip" aria-label="Descargar">{% icono 'bajar' 18 %}</button>
+    <button type="button" class="boton icono suave" data-accion="revisado" data-vista="por_revisar" title="Marcar como catalogados" aria-label="Catalogados">{% icono 'hecho' 18 %}</button>
+    <button type="button" class="boton icono suave" data-accion="papelera" data-vista="!papelera" title="A la papelera" aria-label="A la papelera">{% icono 'papelera' 18 %}</button>
+    <button type="button" class="boton pequeno" data-accion="restaurar" data-vista="papelera">Restaurar</button>
+    <button type="button" class="boton pequeno peligro" data-accion="borrar_definitivo" data-vista="papelera"
+            data-confirma="Quita la ficha de Alejandria. El fichero del disco NO se toca. ¿Seguir?">Quitar ficha</button>
+  </span>
+</form>
+
+<dialog id="dialogo-mover" class="modal pequena">
+  <form method="dialog">
+    <div class="cabecera-modal"><h2>Mover a otra carpeta</h2></div>
+    <label>Carpeta de destino
+      <input type="text" name="carpeta" list="carpetas-biblioteca" autocomplete="off" placeholder="Vacío = la raíz de la biblioteca"></label>
+    <p class="nada">Se mueven los ficheros de verdad. Las fichas conservan todo lo que tengan.</p>
+    <div class="pie-modal"><span></span><button type="button" class="boton" data-cierra>Cancelar</button>
+      <button class="boton principal" value="mover">Mover</button></div>
+  </form>
+</dialog>

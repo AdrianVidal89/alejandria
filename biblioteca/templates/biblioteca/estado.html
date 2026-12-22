@@ -2,23 +2,24 @@
 {% load biblioteca_extras %}
 {% block titulo %}Estado · Alejandria{% endblock %}
 {% block nav_estado %}activo{% endblock %}
+{% block cabeza %}{% if escaneo.corriendo %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
 {% block contenido %}
 <main class="pagina">
-  <h1>Estado de la biblioteca</h1>
+  <h1>Estado</h1>
 
   <div class="tarjetas-estado">
-    <div class="tarjeta-estado"><em>Documentos</em><strong>{{ total }}</strong></div>
+    <div class="tarjeta-estado"><em>Documentos</em><strong>{{ total|miles }}</strong></div>
     <div class="tarjeta-estado"><em>Ocupan</em><strong>{{ bytes_totales|megas }}</strong></div>
     <div class="tarjeta-estado"><em>Memoria del proceso</em><strong>{{ memoria }}</strong></div>
-    <div class="tarjeta-estado {% if problemas %}mala{% endif %}"><em>Ficheros ausentes</em><strong>{{ problemas }}</strong></div>
-    <div class="tarjeta-estado"><em>Disco usado</em><strong>{{ disco.usado_pct }}%</strong></div>
+    <div class="tarjeta-estado {% if problemas %}mala{% endif %}"><em>Ficheros ausentes</em><strong>{{ problemas|miles }}</strong></div>
+    <div class="tarjeta-estado"><em>Disco usado</em><strong>{{ disco.usado_pct }}%</strong><small>{{ disco.libre|megas }} libres</small></div>
   </div>
 
   <section class="bloque">
     <h2>Escanear la carpeta</h2>
     <p>Recorre la biblioteca, da de alta lo nuevo, detecta lo que se ha movido y marca lo que falta.
        No toca, mueve ni borra ningún fichero tuyo.</p>
-    <form method="post" action="{% url 'biblioteca:escanear' %}">
+    <form method="post" action="{% url 'biblioteca:escanear' %}" class="linea">
       {% csrf_token %}
       <button class="boton principal" {% if escaneo.corriendo %}disabled{% endif %}>
         {% if escaneo.corriendo %}Escaneando…{% else %}Escanear ahora{% endif %}
@@ -45,7 +46,7 @@
     <h2>Por formato</h2>
     <ul class="barras">
       {% for ext, n in por_extension %}
-        <li><span>{{ ext }}</span><i style="width:{{ n|porcentaje:total }}%"></i><em>{{ n }}</em></li>
+        <li><span>{{ ext }}</span><i style="width:{{ n|porcentaje:total }}%"></i><em>{{ n|miles }}</em></li>
       {% endfor %}
     </ul>
   </section>

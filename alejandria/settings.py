@@ -92,11 +92,13 @@ DATABASES = {
                 "PRAGMA synchronous=NORMAL;"
                 "PRAGMA temp_store=MEMORY;"
                 "PRAGMA mmap_size=0;"
-                "PRAGMA cache_size=-8000;"  # 8 MB de caché de páginas, no más
+                "PRAGMA cache_size=-6000;"  # 6 MB de caché de páginas por hilo
             ),
             "transaction_mode": "IMMEDIATE",
         },
-        "CONN_MAX_AGE": 0,
+        # La conexión se queda abierta en cada hilo: conserva la caché de páginas
+        # y ahorra los cinco PRAGMA de arriba en cada petición.
+        "CONN_MAX_AGE": 600,
     }
 }
 
@@ -118,8 +120,12 @@ STATIC_URL = "estaticos/"
 STATIC_ROOT = Path(os.environ.get("ALEJANDRIA_ESTATICOS", BASE_DIR / "estaticos"))
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
-    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+    # Cada fichero lleva su huella en el nombre (app.3f2a….css): el navegador lo
+    # guarda para siempre y, al actualizar, coge el nuevo sin tener que forzarlo.
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
 }
+# Sin collectstatic hecho se sirve el nombre normal en vez de dar un error 500.
+WHITENOISE_MANIFEST_STRICT = False
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -150,6 +156,8 @@ MINIATURA_ANCHO = int(os.environ.get("ALEJANDRIA_MINIATURA_ANCHO", "420"))
 # Techo de memoria del subproceso de miniaturas (MB). Protege al NAS de un
 # escaneo a 600 ppp que intente reventar la RAM.
 MINIATURA_LIMITE_MB = int(os.environ.get("ALEJANDRIA_MINIATURA_LIMITE_MB", "220"))
+# Cuántas se generan a la vez, como mucho. Cada una es un proceso aparte.
+MINIATURAS_A_LA_VEZ = int(os.environ.get("ALEJANDRIA_MINIATURAS_A_LA_VEZ", "2"))
 MINIATURA_TIMEOUT = int(os.environ.get("ALEJANDRIA_MINIATURA_TIMEOUT", "25"))
 
 # Vigilante de la carpeta de entrada: hilo interno, sondeo por tiempo.
